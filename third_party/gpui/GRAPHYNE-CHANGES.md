@@ -21,6 +21,13 @@ from `Cargo.toml`. Everything else is unchanged except:
   (`HKCU\Software\Microsoft\DirectX\UserGpuPreferences`) is respected, and `GRAPHYNE_GPU=high`
   / `low` / `default` overrides it. `get_adapter` no longer reaches `unreachable!()` when no
   adapter supports Direct3D 11: it returns an error.
+- `src/platform/windows/events.rs`, `window.rs` — closing a window: upstream revoked its OLE
+  drop target only when the platform window was dropped, after WM_DESTROY, when the HWND was
+  gone; RevokeDragDrop failed ("Invalid window handle"), and OLE kept the drop target, and with
+  it the window's state and GPU buffers, for good. WM_DESTROY now revokes it, and the drop
+  only destroys a window that still exists.
+- `src/window.rs` — the activation callback ignores a window that is already closed (Windows
+  deactivates it afterwards), instead of logging "window not found".
 - `src/platform/windows/keyboard.rs` — punctuation keys were named by the active layout, so
   on the Russian (or any non-Latin) layout Ctrl+/ arrived as `ctrl-.`, Ctrl+[ as `ctrl-х`,
   and those shortcuts and terminal control codes never matched (letter keys were fine:

@@ -9,6 +9,7 @@ tool and LuaJIT extensions built in.**
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange)
 [![Latest release](https://img.shields.io/github/v/release/mrsmirkk/graphyne?include_prereleases&label=release)](https://github.com/mrsmirkk/graphyne/releases)
+[![CI](https://github.com/mrsmirkk/graphyne/actions/workflows/ci.yml/badge.svg)](https://github.com/mrsmirkk/graphyne/actions/workflows/ci.yml)
 ![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-B7410E)
 
 </div>

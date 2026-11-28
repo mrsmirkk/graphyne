@@ -8,7 +8,7 @@
 
 use crate::actions::*;
 use crate::assets::Icon;
-use crate::components::{header_tab, icon, icon_button, island, island_header, small_icon_button, tooltip, vsep};
+use crate::components::{header_tab, icon, icon_button, island, island_header, live_tooltip, small_icon_button, tooltip, vsep};
 use crate::database::{ConnectionForm, DatabasePanel, DbPanelEvent, DbStore, Engine, FormEvent};
 use crate::editor_pane::{EditorPane, PaneEvent, PaneItem};
 use crate::file_tree::{FileTree, FileTreeEvent};
@@ -1562,6 +1562,29 @@ impl Workspace {
         )
     }
 
+    /// The Smart Mode bolt: its colour and tooltip for the active file's language server.
+    fn smart_mode(&self, cx: &App) -> (gpui::Hsla, String) {
+        use crate::lsp_store::ServerStatus as S;
+        let files_indexed = self.files.len();
+        let active_lang = self.pane.read(cx).active_editor().map(|e| e.read(cx).language);
+        match active_lang.map(|l| self.lsp_store.read(cx).status_for(l)) {
+            Some(S::Ready { server }) => (color(c::ACCENT), format!("Smart Mode: {server} is ready ({files_indexed} files indexed)")),
+            Some(S::Indexing { server, message }) => (color(c::YELLOW), format!("Smart Mode: {server} - {message}")),
+            Some(S::Starting) => (color(c::YELLOW), "Smart Mode: starting language server...".to_string()),
+            Some(S::Missing { offer: Some(o), .. }) => match &o.blocked {
+                None => (color(c::TEXT_DIM), format!("No language server. Click to install {} ({})", o.title, o.size)),
+                Some(why) => (color(c::TEXT_DIM), format!("No language server: {} can't be installed yet, {why}", o.title)),
+            },
+            Some(S::Missing { program, hint, offer: None }) => (color(c::TEXT_DIM), format!("No language server ({program} not found). Install: {hint}")),
+            Some(S::Installing { title, message }) => (color(c::YELLOW), format!("Installing {title}: {message}")),
+            Some(S::Failed { server, error }) => (color(c::RED), format!("{server} failed: {error}")),
+            Some(S::None) | None => (
+                if self.indexing { color(c::TEXT_DIM) } else { color(c::ACCENT) },
+                if self.indexing { "Smart Mode: indexing...".to_string() } else { format!("Smart Mode: {files_indexed} files indexed") },
+            ),
+        }
+    }
+
     /// A file's language server is missing and Graphyne can install it: offer that.
     fn render_lsp_offer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (lang, offer) = self.lsp_offer.clone()?;
@@ -2466,31 +2489,11 @@ impl Workspace {
                 )
             });
 
-        let files_indexed = self.files.len();
-        let indexing = self.indexing;
         let active_lang = self.pane.read(cx).active_editor().map(|e| e.read(cx).language);
         let lsp_status = active_lang.map(|l| self.lsp_store.read(cx).status_for(l));
         // Clicking the bolt installs a missing server Graphyne knows how to install.
         let installable = matches!(&lsp_status, Some(crate::lsp_store::ServerStatus::Missing { offer: Some(o), .. }) if o.blocked.is_none());
-        let (bolt_color, bolt_tip) = {
-            use crate::lsp_store::ServerStatus as S;
-            match &lsp_status {
-                Some(S::Ready { server }) => (color(c::ACCENT), format!("Smart Mode: {server} is ready ({files_indexed} files indexed)")),
-                Some(S::Indexing { server, message }) => (color(c::YELLOW), format!("Smart Mode: {server} - {message}")),
-                Some(S::Starting) => (color(c::YELLOW), "Smart Mode: starting language server...".to_string()),
-                Some(S::Missing { offer: Some(o), .. }) => match &o.blocked {
-                    None => (color(c::TEXT_DIM), format!("No language server. Click to install {} ({})", o.title, o.size)),
-                    Some(why) => (color(c::TEXT_DIM), format!("No language server: {} can't be installed yet, {why}", o.title)),
-                },
-                Some(S::Missing { program, hint, offer: None }) => (color(c::TEXT_DIM), format!("No language server ({program} not found). Install: {hint}")),
-                Some(S::Installing { title, message }) => (color(c::YELLOW), format!("Installing {title}: {message}")),
-                Some(S::Failed { server, error }) => (color(c::RED), format!("{server} failed: {error}")),
-                Some(S::None) | None => (
-                    if indexing { color(c::TEXT_DIM) } else { color(c::ACCENT) },
-                    if indexing { "Smart Mode: indexing...".to_string() } else { format!("Smart Mode: {files_indexed} files indexed") },
-                ),
-            }
-        };
+        let (bolt_color, _) = self.smart_mode(cx);
         let right_cluster = div()
             .flex()
             .flex_1()
@@ -2499,7 +2502,9 @@ impl Workspace {
             .justify_end()
             .gap(px(2.))
             .child(
-                title_button("smart-mode", Icon::Bolt, bolt_color).tooltip(tooltip(bolt_tip, None)).when_some(active_lang.filter(|_| installable), |b, lang| {
+                title_button("smart-mode", Icon::Bolt, bolt_color)
+                    .tooltip(live_tooltip(cx.entity().downgrade(), |ws: &Workspace, cx| ws.smart_mode(cx).1.into()))
+                    .when_some(active_lang.filter(|_| installable), |b, lang| {
                     b.on_click(cx.listener(move |this, _, _, cx| {
                         this.lsp_offer = None;
                         this.lsp_store.update(cx, |s, cx| s.install(lang, cx));

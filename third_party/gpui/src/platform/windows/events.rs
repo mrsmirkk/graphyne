@@ -261,6 +261,9 @@ impl WindowsWindowInner {
     }
 
     fn handle_destroy_msg(&self, handle: HWND) -> Option<isize> {
+        // Graphyne: the drop target must be revoked while the window still exists, else OLE
+        // keeps its reference, and with it this window's state and GPU buffers, for good.
+        unsafe { windows::Win32::System::Ole::RevokeDragDrop(handle) }.ok();
         let callback = {
             let mut lock = self.state.borrow_mut();
             lock.callbacks.close.take()

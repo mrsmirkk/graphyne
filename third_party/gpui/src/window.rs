@@ -1107,7 +1107,8 @@ impl Window {
 
                         SystemWindowTabController::update_last_active(cx, window.handle.id);
                     })
-                    .log_err();
+                    // Graphyne: Windows deactivates a window after it has been closed.
+                    .ok();
             }
         }));
         platform_window.on_hover_status_change(Box::new({

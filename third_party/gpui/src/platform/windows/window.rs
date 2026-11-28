@@ -519,9 +519,12 @@ impl Drop for WindowsWindow {
             .executor
             .spawn(async move {
                 let handle = this.hwnd;
+                // Graphyne: a window closed by the user is gone already (WM_DESTROY revoked
+                // its drop target); only one still alive is destroyed here.
                 unsafe {
-                    RevokeDragDrop(handle).log_err();
-                    DestroyWindow(handle).log_err();
+                    if IsWindow(Some(handle)).as_bool() {
+                        DestroyWindow(handle).log_err();
+                    }
                 }
             })
             .detach();

@@ -4,8 +4,10 @@ use crate::assets::Icon;
 use crate::theme::{self, c, color};
 use gpui::prelude::*;
 use gpui::{
-    AnyView, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Svg, Window, div, px, svg,
+    AnyView, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Subscription, Svg, WeakEntity, Window, div,
+    px, svg,
 };
+use std::rc::Rc;
 
 pub fn icon(icon: Icon, size: f32, tint: Hsla) -> Svg {
     svg().path(icon.path()).size(px(size)).flex_none().text_color(tint)
@@ -124,7 +126,12 @@ pub struct Tooltip {
 
 impl Render for Tooltip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        tooltip_body(self.text.clone(), self.shortcut.clone())
+    }
+}
+
+fn tooltip_body(text: SharedString, shortcut: Option<SharedString>) -> Div {
+    div()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -138,8 +145,38 @@ impl Render for Tooltip {
             .font_family(theme::fonts().ui)
             .text_size(px(theme::UI_SMALL))
             .text_color(color(c::TEXT))
-            .child(self.text.clone())
-            .children(self.shortcut.clone().map(|s| div().text_color(color(c::TEXT_DIM)).child(s)))
+            .child(text)
+            .children(shortcut.map(|s| div().text_color(color(c::TEXT_DIM)).child(s)))
+}
+
+/// A tooltip whose text follows `entity` while it is shown (a status that changes under the
+/// mouse: "Installing…" becomes "ready" without moving away and back).
+pub struct LiveTooltip {
+    text: Rc<dyn Fn(&App) -> Option<SharedString>>,
+    last: SharedString,
+    _watch: Option<Subscription>,
+}
+
+impl Render for LiveTooltip {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(text) = (self.text)(cx) {
+            self.last = text;
+        }
+        tooltip_body(self.last.clone(), None)
+    }
+}
+
+pub fn live_tooltip<T: 'static>(entity: WeakEntity<T>, text: impl Fn(&T, &App) -> SharedString + 'static) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: Rc<dyn Fn(&T, &App) -> SharedString> = Rc::new(text);
+    move |_window, cx| {
+        let (entity, text) = (entity.clone(), text.clone());
+        cx.new(|cx| {
+            let watch = entity.upgrade().map(|e| cx.observe(&e, |_, _, cx| cx.notify()));
+            let read: Rc<dyn Fn(&App) -> Option<SharedString>> = Rc::new(move |cx: &App| entity.upgrade().map(|e| text(e.read(cx), cx)));
+            let last = read(cx).unwrap_or_default();
+            LiveTooltip { text: read, last, _watch: watch }
+        })
+        .into()
     }
 }
 

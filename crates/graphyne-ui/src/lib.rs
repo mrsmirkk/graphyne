@@ -60,7 +60,19 @@ pub fn run() {
             eprintln!("graphyne: {stage:<28} {:>7.1} ms", started.elapsed().as_secs_f64() * 1000.0);
         }
     };
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
+        // Warnings and errors say where they come from (gpui's `log_err` records the caller).
+        .format(|buf, record| {
+            use std::io::Write;
+            let at = match (record.file(), record.line()) {
+                (Some(file), Some(line)) if record.level() <= log::Level::Warn => {
+                    format!(" ({}:{line})", file.replace('\\', "/").rsplit("/src/").next().unwrap_or(file))
+                }
+                _ => String::new(),
+            };
+            writeln!(buf, "[{} {} {}] {}{at}", buf.timestamp(), record.level(), record.target(), record.args())
+        })
+        .init();
     let root_arg = std::env::args().nth(1).map(PathBuf::from);
 
     let app = Application::new().with_assets(assets::Assets);
