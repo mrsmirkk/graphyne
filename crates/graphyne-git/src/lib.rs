@@ -104,10 +104,15 @@ pub struct CommitInfo {
 
 /// Commits reachable from HEAD and every local / remote branch, newest first,
 /// children always before their parents.
+///
+/// libgit2's topological sort walks the whole history before it yields the first commit
+/// (seconds on a repository with 100 000 commits), so the walk goes by commit time, which
+/// streams, and the loaded commits are then put in topological order among themselves:
+/// only clocks that disagree (a parent dated after its child) move anything.
 pub fn log(root: &Path, limit: usize) -> Result<Vec<CommitInfo>> {
     let repo = Repository::open(root)?;
     let mut walk = repo.revwalk()?;
-    walk.set_sorting(Sort::TIME | Sort::TOPOLOGICAL)?;
+    walk.set_sorting(Sort::TIME)?;
     let head = walk.push_head().is_ok();
     let heads = walk.push_glob("heads").is_ok();
     let _ = walk.push_glob("remotes");
@@ -138,7 +143,42 @@ pub fn log(root: &Path, limit: usize) -> Result<Vec<CommitInfo>> {
             parent_ids: commit.parent_ids().map(|p| p.to_string()).collect(),
         });
     }
-    Ok(out)
+    Ok(children_first(out))
+}
+
+/// Reorder `commits` (newest first) so that every commit comes before its parents, keeping
+/// the given order wherever it already does (Kahn's algorithm, earliest position first).
+fn children_first(commits: Vec<CommitInfo>) -> Vec<CommitInfo> {
+    use std::cmp::Reverse;
+    use std::collections::{BinaryHeap, HashMap};
+    let index: HashMap<&str, usize> = commits.iter().enumerate().map(|(i, c)| (c.id.as_str(), i)).collect();
+    // How many loaded children each commit still waits for.
+    let mut waiting = vec![0usize; commits.len()];
+    for c in &commits {
+        for p in &c.parent_ids {
+            if let Some(&pi) = index.get(p.as_str()) {
+                waiting[pi] += 1;
+            }
+        }
+    }
+    let mut ready: BinaryHeap<Reverse<usize>> = (0..commits.len()).filter(|&i| waiting[i] == 0).map(Reverse).collect();
+    let mut order = Vec::with_capacity(commits.len());
+    while let Some(Reverse(i)) = ready.pop() {
+        order.push(i);
+        for p in &commits[i].parent_ids {
+            if let Some(&pi) = index.get(p.as_str()) {
+                waiting[pi] -= 1;
+                if waiting[pi] == 0 {
+                    ready.push(Reverse(pi));
+                }
+            }
+        }
+    }
+    if order.len() != commits.len() {
+        return commits; // a cycle can't happen in Git; keep the walk's order if it does
+    }
+    let mut slots: Vec<Option<CommitInfo>> = commits.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
 }
 
 /// How a graph segment crosses one history row.
@@ -604,6 +644,17 @@ mod tests {
         assert_eq!(g[3].lane, 1);
         assert_eq!(g[3].edges, vec![e(1, 1, EdgePart::In)]);
         assert_eq!(g.iter().map(|r| r.width).max(), Some(2));
+    }
+
+    #[test]
+    fn children_come_before_parents() {
+        // B's clock was ahead: by time it comes before its child C.
+        let ids = |v: &[CommitInfo]| v.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        let sorted = children_first(vec![commit("B", &["A"]), commit("C", &["B"]), commit("X", &[]), commit("A", &[])]);
+        assert_eq!(ids(&sorted), vec!["C", "B", "X", "A"]);
+        // Already in order: unchanged.
+        let sorted = children_first(vec![commit("M", &["B", "F"]), commit("F", &["A"]), commit("B", &["A"]), commit("A", &[])]);
+        assert_eq!(ids(&sorted), vec!["M", "F", "B", "A"]);
     }
 
     #[test]

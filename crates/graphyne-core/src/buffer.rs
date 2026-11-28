@@ -211,6 +211,16 @@ impl Buffer {
     }
 
     /// Line text without the trailing newline.
+    /// The first `max_chars` characters of line `row` (no line break): what the screen can
+    /// show, without copying a line of megabytes (minified JSON) on every frame.
+    pub fn line_prefix(&self, row: usize, max_chars: usize) -> String {
+        if row >= self.rope.len_lines() {
+            return String::new();
+        }
+        let len = self.line_len(row).min(max_chars);
+        self.rope.line(row).slice(..len).to_string()
+    }
+
     pub fn line_text(&self, row: usize) -> String {
         if row >= self.rope.len_lines() {
             return String::new();

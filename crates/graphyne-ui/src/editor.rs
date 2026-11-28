@@ -2141,9 +2141,10 @@ fn keywords(lang: LanguageId) -> &'static [&'static str] {
 /// * `caret[col]`  — display byte where the caret sits (before any hint at `col`),
 /// * `start[col]`  — display byte where the char's glyph begins (after hints).
 fn display_line(text: &str, inlays: &[(usize, String)]) -> (String, Vec<usize>, Vec<usize>) {
-    let mut out = String::with_capacity(text.len() + 16);
-    let mut caret = Vec::with_capacity(text.len() + 1);
-    let mut start = Vec::with_capacity(text.len() + 1);
+    let cap = text.len().min(MAX_RENDER_COLS * 4);
+    let mut out = String::with_capacity(cap + 16);
+    let mut caret = Vec::with_capacity(cap + 1);
+    let mut start = Vec::with_capacity(cap + 1);
     let mut col = 0usize;
     let mut hint = 0usize;
     let chars: Vec<char> = text.chars().take(MAX_RENDER_COLS).collect();
@@ -2317,8 +2318,20 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             let rope = e.buffer.rope();
             let start_byte = rope.line_to_byte(first_row.min(len_lines));
             let end_byte = if last_row + 1 >= len_lines { rope.len_bytes() } else { rope.line_to_byte(last_row + 1) };
+            // Rows longer than can be drawn (a minified file's single line is the whole file)
+            // are highlighted only as far as they are drawn, row by row.
+            let max_row_bytes = MAX_RENDER_COLS * 4;
             let spans = match &e.tree {
-                Some(tree) => graphyne_syntax::highlight(e.language, tree, rope, start_byte..end_byte),
+                Some(tree) if end_byte - start_byte <= max_row_bytes * (last_row - first_row + 1) / 2 => {
+                    graphyne_syntax::highlight(e.language, tree, rope, start_byte..end_byte)
+                }
+                Some(tree) => (first_row..=last_row.min(len_lines.saturating_sub(1)))
+                    .flat_map(|row| {
+                        let from = rope.line_to_byte(row);
+                        let to = if row + 1 >= len_lines { rope.len_bytes() } else { rope.line_to_byte(row + 1) };
+                        graphyne_syntax::highlight(e.language, tree, rope, from..to.min(from + max_row_bytes))
+                    })
+                    .collect(),
                 None => Vec::new(),
             };
             let errors = e.syntax_errors.clone();
@@ -2340,7 +2353,9 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                     continue;
                 }
                 let Some(row) = buffer_row else { continue };
-                let text = e.buffer.line_text(row);
+                // Only what can be drawn (MAX_RENDER_COLS): a minified file's single line of
+                // megabytes is not copied and walked on every frame.
+                let text = e.buffer.line_prefix(row, MAX_RENDER_COLS);
                 let inlays = e.hints_for_row(row);
                 let (display, col_to_byte, char_start) = display_line(&text, &inlays);
                 let line_start_byte = rope.line_to_byte(row);
@@ -2418,6 +2433,15 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 if tail > 0 {
                     runs.push(hint_run(tail));
                 }
+                // A line longer than is drawn says so where the drawing stops.
+                let full_len = e.buffer.line_len(row);
+                let display = if full_len > MAX_RENDER_COLS {
+                    let note = format!("  \u{2026} {} more characters on this line", full_len - MAX_RENDER_COLS);
+                    runs.push(hint_run(note.len()));
+                    display + &note
+                } else {
+                    display
+                };
                 let shaped = text_system.shape_line(display.into(), font_size, &runs, None);
                 // Inline debugger values ("name = value") for lines of the paused function.
                 let inline = match (exec_line, func_start) {

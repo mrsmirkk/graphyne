@@ -47,6 +47,8 @@ pub struct FindPanel {
     hits: Vec<SearchHit>,
     searching: bool,
     task: Option<Task<()>>,
+    /// Set when a newer query replaces the running search, which then stops.
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     _sub: Subscription,
 }
 
@@ -70,15 +72,19 @@ impl FindPanel {
             }
             _ => {}
         });
-        Self { root, input, hits: Vec::new(), searching: false, task: None, _sub: sub }
+        Self { root, input, hits: Vec::new(), searching: false, task: None, cancel: Default::default(), _sub: sub }
     }
 
     fn search(&mut self, query: String, cx: &mut Context<Self>) {
         let root = self.root.clone();
         self.searching = !query.is_empty();
+        // The search already running on another thread stops at its next file.
+        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.cancel = cancel.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(180)).await;
-            let hits = cx.background_spawn(async move { graphyne_core::project::find_in_files(&root, &query, 2000) }).await;
+            let hits = cx.background_spawn(async move { graphyne_core::project::find_in_files_until(&root, &query, 2000, &cancel) }).await;
             this.update(cx, |this, cx| {
                 this.hits = hits;
                 this.searching = false;
