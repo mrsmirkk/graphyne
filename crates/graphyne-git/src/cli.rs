@@ -4,6 +4,7 @@
 //! faster than libgit2's). All functions block: call them from background executors.
 
 use crate::ChangeKind;
+use crate::merge::MergeKind;
 use anyhow::{Result, anyhow};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -39,6 +40,9 @@ fn run(root: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<String> {
         .env("GIT_TERMINAL_PROMPT", "0")
         // English messages: Graphyne recognises a few of them ("not fully merged").
         .env("LC_ALL", "C")
+        // Commit messages are never asked for in an editor (there is none to type in).
+        .env("GIT_EDITOR", "true")
+        .env("GIT_MERGE_AUTOEDIT", "no")
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -64,18 +68,38 @@ fn run(root: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<String> {
 
 /// git's message without hints and prefixes, at most a few lines.
 fn clean_error(stderr: &str, stdout: &str) -> String {
-    let text = if stderr.trim().is_empty() { stdout } else { stderr };
-    let lines: Vec<&str> = text
-        .lines()
-        .map(|l| l.trim_end())
-        .filter(|l| !l.trim().is_empty() && !l.starts_with("hint:") && !l.starts_with("Aborting") && !l.starts_with("To "))
-        .map(|l| l.strip_prefix("error: ").or_else(|| l.strip_prefix("fatal: ")).unwrap_or(l))
-        .collect();
+    // git prints what it fetched on stderr too ("From …", " * branch …"): that isn't the error.
+    let noise = |l: &str| {
+        l.trim().is_empty()
+            || l.starts_with("hint:")
+            || l.starts_with("Aborting")
+            || l.starts_with("To ")
+            || l.starts_with("From ")
+            || l.starts_with(" * ")
+            || l.starts_with(" + ")
+            || l.starts_with("   ")
+            || l.starts_with("remote:")
+    };
+    let pick = |t: &str| -> Vec<String> {
+        t.lines()
+            .map(|l| l.trim_end())
+            .filter(|l| !noise(l))
+            .map(|l| l.strip_prefix("error: ").or_else(|| l.strip_prefix("fatal: ")).unwrap_or(l).to_string())
+            .collect()
+    };
+    let mut lines = pick(stderr);
+    if lines.is_empty() {
+        lines = pick(stdout);
+    }
+    let text = format!("{stderr}\n{stdout}");
     if text.contains("terminal prompts disabled") || text.contains("could not read Username") {
         return "Git needs your credentials for this remote: sign in once with Git Credential Manager (git push in a terminal)".into();
     }
     if text.contains("[rejected]") && (text.contains("fetch first") || text.contains("non-fast-forward")) {
         return "Push rejected: the remote has commits you don't have yet. Pull first, then push".into();
+    }
+    if text.contains("CONFLICT") {
+        return "Stopped on conflicts: resolve the files marked C in the Git tab".into();
     }
     let joined = lines.iter().take(4).map(|l| l.trim()).collect::<Vec<_>>().join(" ");
     if joined.is_empty() { "git failed".into() } else { joined }
@@ -101,13 +125,9 @@ pub fn pull(root: &Path) -> Result<String> {
             let stat = out.lines().rev().find(|l| l.contains("changed")).map(|l| l.trim().to_string());
             Ok(stat.map(|s| format!("Pulled: {s}")).unwrap_or_else(|| "Pulled".into()))
         }
-        Err(e) => {
-            let text = e.to_string();
-            if text.contains("CONFLICT") || text.contains("Automatic merge failed") {
-                return Err(anyhow!("Pulled with conflicts: resolve the files marked C in the Git tab, then commit"));
-            }
-            Err(e)
-        }
+        // The repository says best whether it stopped on conflicts.
+        Err(_) if crate::merge::merge_info(root).is_some() => Err(anyhow!("Pull stopped on conflicts: click the files marked C in the Git tab to resolve them")),
+        Err(e) => Err(e),
     }
 }
 
@@ -181,6 +201,67 @@ pub fn rollback(root: &Path, files: &[(String, ChangeKind)]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Write a conflicted file's resolved text (`None`: the file goes) and mark it resolved.
+pub fn resolve(root: &Path, rel_path: &str, contents: Option<&[u8]>) -> Result<()> {
+    match contents {
+        Some(data) => {
+            std::fs::write(root.join(rel_path), data).map_err(|e| anyhow!("Couldn't write {rel_path}: {e}"))?;
+            run(root, &["add", "--", rel_path], None)?;
+        }
+        None => {
+            run(root, &["rm", "-q", "--", rel_path], None)?;
+        }
+    }
+    Ok(())
+}
+
+/// Finish what stopped on conflicts once they are resolved: commit the merge (with
+/// `message`, else git's prepared one), or let the rebase / cherry-pick / revert go on.
+/// `files` (the ones that had conflicts) are staged again first: edits made after resolving
+/// go in too.
+pub fn continue_merge(root: &Path, kind: MergeKind, message: Option<&str>, files: &[String]) -> Result<String> {
+    let existing: Vec<u8> = files.iter().filter(|f| root.join(f).exists()).flat_map(|f| f.bytes().chain([0])).collect();
+    if !existing.is_empty() {
+        run(root, &["add", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(existing))?;
+    }
+    let stopped_again = |e: anyhow::Error| {
+        let conflicts = crate::status(root).map(|s| s.iter().any(|c| c.kind == ChangeKind::Conflicted)).unwrap_or(false);
+        if conflicts { anyhow!("The next commit has conflicts too: resolve them and continue") } else { e }
+    };
+    match kind {
+        MergeKind::Merge => {
+            match message.map(str::trim).filter(|m| !m.is_empty()) {
+                Some(m) => run(root, &["commit", "-q", "-m", m], None)?,
+                None => run(root, &["commit", "-q", "--no-edit"], None)?,
+            };
+            Ok("Merge committed".into())
+        }
+        MergeKind::Rebase => match run(root, &["rebase", "--continue"], None) {
+            Ok(_) => Ok("Rebase continued".into()),
+            // Nothing of this commit is left once resolved: git wants it skipped.
+            Err(e) if e.to_string().contains("No changes") || e.to_string().contains("nothing to commit") => {
+                run(root, &["rebase", "--skip"], None).map_err(stopped_again)?;
+                Ok("Skipped a commit with nothing left to apply".into())
+            }
+            Err(e) => Err(stopped_again(e)),
+        },
+        MergeKind::CherryPick => run(root, &["cherry-pick", "--continue"], None).map(|_| "Cherry-pick continued".into()).map_err(stopped_again),
+        MergeKind::Revert => run(root, &["revert", "--continue"], None).map(|_| "Revert continued".into()).map_err(stopped_again),
+    }
+}
+
+/// Give up the operation and go back to where the branch was before it.
+pub fn abort_merge(root: &Path, kind: MergeKind) -> Result<String> {
+    let cmd = match kind {
+        MergeKind::Merge => "merge",
+        MergeKind::Rebase => "rebase",
+        MergeKind::CherryPick => "cherry-pick",
+        MergeKind::Revert => "revert",
+    };
+    run(root, &[cmd, "--abort"], None)?;
+    Ok(format!("{} aborted", kind.noun()))
 }
 
 /// One commit of a blame.
@@ -345,14 +426,44 @@ filename a.txt
         assert!(is_not_merged(&delete_branch(&b, "local-only", false).unwrap_err()));
         delete_branch(&b, "local-only", true).unwrap();
 
+        // A conflict: both change the same line; A's pull stops, A resolves and commits.
+        pull(&b).unwrap();
+        std::fs::write(b.join("f.txt"), "one\nfrom b\n").unwrap();
+        crate::commit_paths(&b, &["f.txt".into()], "B's line").unwrap();
+        push(&b, true, "origin").unwrap();
+        std::fs::write(a.join("f.txt"), "one\nfrom a\n").unwrap();
+        crate::commit_paths(&a, &["f.txt".into()], "A's line").unwrap();
+        assert!(pull(&a).unwrap_err().to_string().starts_with("Pull stopped on conflicts"));
+        let info = crate::merge::merge_info(&a).unwrap();
+        assert_eq!(info.kind, MergeKind::Merge);
+        let sides = crate::merge::conflict_sides(&a, "f.txt").unwrap();
+        let (base, ours, theirs) = (sides.base.unwrap(), sides.ours.unwrap(), sides.theirs.unwrap());
+        assert_eq!((ours.as_str(), theirs.as_str()), ("one\nfrom a\n", "one\nfrom b\n"));
+        let chunks = crate::merge::chunks(&base, &ours, &theirs);
+        let picks: Vec<_> = chunks.iter().map(|c| (c.kind == crate::merge::ChunkKind::Conflict).then_some(crate::merge::Pick::OursThenTheirs)).collect();
+        let merged = crate::merge::merged_text(&base, &ours, &theirs, &chunks, &picks, ("a", "b"));
+        resolve(&a, "f.txt", Some(merged.as_bytes())).unwrap();
+        assert!(crate::status(&a).unwrap().iter().all(|c| c.kind != ChangeKind::Conflicted));
+        assert_eq!(continue_merge(&a, MergeKind::Merge, None, &["f.txt".into()]).unwrap(), "Merge committed");
+        assert!(crate::merge::merge_info(&a).is_none());
+        assert_eq!(std::fs::read_to_string(a.join("f.txt")).unwrap(), "one\nfrom a\nfrom b\n");
+        push(&a, true, "origin").unwrap();
+        // And an abort: B's next pull conflicts and is given up.
+        std::fs::write(b.join("f.txt"), "one\nb again\n").unwrap();
+        crate::commit_paths(&b, &["f.txt".into()], "B again").unwrap();
+        assert!(pull(&b).is_err());
+        assert_eq!(abort_merge(&b, MergeKind::Merge).unwrap(), "Merge aborted");
+        assert!(crate::merge::merge_info(&b).is_none());
+        assert_eq!(std::fs::read_to_string(b.join("f.txt")).unwrap(), "one\nb again\n");
+
         // Rollback: a modified file goes back to HEAD, a new one to the Recycle Bin.
         std::fs::write(a.join("f.txt"), "changed\n").unwrap();
         rollback(&a, &[("f.txt".into(), ChangeKind::Modified)]).unwrap();
-        assert_eq!(std::fs::read_to_string(a.join("f.txt")).unwrap(), "one\nTWO\n");
+        assert_eq!(std::fs::read_to_string(a.join("f.txt")).unwrap(), "one\nfrom a\nfrom b\n");
 
         // Blame of the text in the editor: an edited line is not committed yet.
-        let lines = blame(&a, "f.txt", "one\nTWO\nthree\n").unwrap();
-        assert_eq!(lines.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>()[..2], ["First", "Second"]);
+        let lines = blame(&a, "f.txt", "one\nfrom a\nthree\n").unwrap();
+        assert_eq!(lines.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>()[..2], ["First", "A's line"]);
         assert!(lines[2].is_uncommitted());
         assert!(blame(&a, "nope.txt", "x\n").unwrap_err().to_string().contains("isn't committed"));
         let _ = std::fs::remove_dir_all(&base);

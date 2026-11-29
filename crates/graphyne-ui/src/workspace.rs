@@ -13,6 +13,7 @@ use crate::database::{ConnectionForm, DatabasePanel, DbPanelEvent, DbStore, Engi
 use crate::editor_pane::{EditorPane, PaneEvent, PaneItem};
 use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::git_branches::{BranchesEvent, BranchesPopup};
+use crate::merge_view::{MergeEvent, MergeView};
 use crate::panels::{FindPanel, GitOp, GitPanel, HistoryPanel, PanelEvent};
 use crate::search_everywhere::{IdeAction, SearchEverywhere as SearchView, SearchEvent, SearchItem};
 use crate::terminal_view::{DetachedTerminal, TerminalPanel, TerminalPanelEvent};
@@ -140,6 +141,10 @@ pub struct Workspace {
     search: Option<(Entity<SearchView>, Subscription)>,
     /// The branch popup under the title bar.
     branches: Option<(Entity<BranchesPopup>, Subscription)>,
+    /// The merge window of a conflicted file.
+    merge_view: Option<(Entity<MergeView>, Subscription)>,
+    /// A merge was waiting at the last Git refresh (the Git tab opens when one starts).
+    was_merging: bool,
     /// Files in the order they were last in front, newest first.
     recent_files: Vec<PathBuf>,
     /// Back / Forward (Ctrl+Alt+Left / Right): places the caret jumped away from.
@@ -288,8 +293,16 @@ impl Workspace {
                 let path = path.clone();
                 this.pane.update(cx, |p, cx| p.open_diff(path, window, cx));
             }
+            PanelEvent::OpenMerge(path) => this.open_merge(path.clone(), window, cx),
             PanelEvent::GitChanged(map, branch) => {
                 this.branch = branch.clone().map(SharedString::from);
+                // A pull / switch stopped on conflicts: show them.
+                let merging = this.git.read(cx).merge.is_some();
+                if merging && !this.was_merging {
+                    this.left = true;
+                    this.left_tab = LeftTab::Git;
+                }
+                this.was_merging = merging;
                 let map = map.clone();
                 this.file_tree.update(cx, |t, cx| t.set_git_status(map, cx));
                 let editors: Vec<_> = this.pane.read(cx).editors().cloned().collect();
@@ -418,6 +431,8 @@ impl Workspace {
             detached: None,
             search: None,
             branches: None,
+            merge_view: None,
+            was_merging: false,
             recent_files: Vec::new(),
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
@@ -2124,6 +2139,38 @@ impl Workspace {
         cx.notify();
     }
 
+    fn open_merge(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let git = self.git.read(cx);
+        let Some(root) = git.info.as_ref().map(|i| i.root.clone()) else { return };
+        let kind = git.merge.as_ref().map(|m| m.kind).unwrap_or(graphyne_git::merge::MergeKind::Merge);
+        let Some(rel) = graphyne_git::rel_path(&root, &path) else { return };
+        // Unsaved edits of the file would be written over the result later.
+        let saves = self.pane.update(cx, |p, cx| p.save_all(cx));
+        for s in saves {
+            s.detach();
+        }
+        let view = cx.new(|cx| MergeView::new(root, rel, kind, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, ev, window, cx| {
+            match ev {
+                MergeEvent::Close => {}
+                MergeEvent::Resolved(rel) => {
+                    this.notify_user(format!("Resolved {rel}"), false, cx);
+                    let line = format!("Resolved {rel}");
+                    this.git.update(cx, |g, cx| {
+                        g.set_status(line, false, cx);
+                        g.refresh(cx);
+                    });
+                }
+            }
+            this.merge_view = None;
+            this.pane.read(cx).focus_active(window, cx);
+            cx.notify();
+        });
+        window.focus(&view.focus_handle(cx));
+        self.merge_view = Some((view, sub));
+        cx.notify();
+    }
+
     fn git_pull(&mut self, _: &GitPull, _: &mut Window, cx: &mut Context<Self>) {
         self.git.update(cx, |g, cx| g.run_op(GitOp::Pull, cx));
     }
@@ -3658,6 +3705,28 @@ impl Render for Workspace {
             .child(islands)
             .child(status)
             .children(search_overlay)
+            .when_some(self.merge_view.as_ref().map(|(v, _)| v.clone()), |d, view| {
+                d.child(
+                    div()
+                        .id("merge-scrim")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .p(px(28.))
+                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded(px(10.))
+                                .overflow_hidden()
+                                .bg(color(c::ISLAND))
+                                .border_1()
+                                .border_color(color(c::POPUP_BORDER))
+                                .shadow_lg()
+                                .child(view),
+                        ),
+                )
+            })
             .when_some(self.branches.as_ref().map(|(p, _)| p.clone()), |d, popup| {
                 d.child(div().absolute().top(px(theme::TITLE_BAR_HEIGHT - 2.)).left_0().right_0().flex().justify_center().child(popup))
             })

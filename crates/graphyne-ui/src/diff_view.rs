@@ -35,13 +35,13 @@ pub enum DiffEvent {
     SelectionChanged,
 }
 
-type LineSpans = Vec<Vec<(Range<usize>, HighlightKind)>>;
+pub(crate) type LineSpans = Vec<Vec<(Range<usize>, HighlightKind)>>;
 /// Changed byte ranges of a modified line pair (left, right).
 type WordRanges = (Vec<Range<usize>>, Vec<Range<usize>>);
 
-struct Side {
-    lines: Vec<SharedString>,
-    spans: LineSpans,
+pub(crate) struct Side {
+    pub(crate) lines: Vec<SharedString>,
+    pub(crate) spans: LineSpans,
 }
 
 struct Loaded {
@@ -221,7 +221,7 @@ fn load(path: &Path) -> Result<Loaded, String> {
 }
 
 /// Lines plus per-line syntax spans (skipped for very large files).
-fn side(text: &str, lang: LanguageId) -> Side {
+pub(crate) fn side(text: &str, lang: LanguageId) -> Side {
     let lines: Vec<SharedString> = text.lines().map(|l| SharedString::from(l.to_string())).collect();
     let mut spans: LineSpans = vec![Vec::new(); lines.len()];
     if text.len() < 2 * 1024 * 1024 && graphyne_syntax::supports(lang) {
@@ -262,7 +262,7 @@ fn kind_color(kind: SideKind) -> u32 {
 }
 
 /// Syntax colours and changed-word backgrounds merged into non-overlapping runs.
-fn merge_styles(len: usize, syntax: &[(Range<usize>, HighlightKind)], words: &[Range<usize>], word_bg: Hsla) -> Vec<(Range<usize>, HighlightStyle)> {
+pub(crate) fn merge_styles(len: usize, syntax: &[(Range<usize>, HighlightKind)], words: &[Range<usize>], word_bg: Hsla) -> Vec<(Range<usize>, HighlightStyle)> {
     let mut cuts: Vec<usize> = vec![0, len];
     for (r, _) in syntax {
         cuts.extend([r.start.min(len), r.end.min(len)]);

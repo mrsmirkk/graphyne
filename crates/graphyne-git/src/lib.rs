@@ -3,6 +3,7 @@
 //! All functions block; call them from background executors.
 
 pub mod cli;
+pub mod merge;
 
 use anyhow::{Context, Result, anyhow};
 use git2::{BranchType, Repository, Sort, Status, StatusOptions};

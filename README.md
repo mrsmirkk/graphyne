@@ -259,6 +259,11 @@ single portable `.exe`.
   starts tracking the remote one.
 - **Branches**: click the branch name in the title bar. Switch, create, delete (an unmerged branch
   asks first), check out a remote branch; type to filter.
+- **Merge conflicts**: when a pull (or a rebase, cherry-pick, revert) stops on conflicts, the Git
+  tab says so and lists the files marked `C`. Click one for the **merge window**: yours | result |
+  theirs, with changes made on one side only already taken; `»` / `«` take a side for each
+  conflict (both, one after the other), `↺` undoes it, or accept a whole side. Then
+  **Commit Merge** (or **Continue Rebase**), or **Abort**.
 - **Rollback**: right-click a changed file. Modified files go back to the last commit; new files
   go to the Recycle Bin.
 - **Annotate with Git Blame** (Search Everywhere → "blame"): who last changed each line and

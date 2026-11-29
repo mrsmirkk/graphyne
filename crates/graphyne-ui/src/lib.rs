@@ -18,6 +18,7 @@ mod hex_view;
 mod keymap;
 mod lsp_store;
 mod lua_bridge;
+mod merge_view;
 mod panels;
 mod plugin_install;
 mod plugins_page;

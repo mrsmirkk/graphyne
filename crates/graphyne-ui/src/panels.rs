@@ -12,6 +12,7 @@ use gpui::{
 };
 use graphyne_core::project::SearchHit;
 use graphyne_core::secrets::SecretFinding;
+use graphyne_git::merge::{MergeInfo, MergeKind};
 use graphyne_git::{ChangeKind, CommitInfo, EdgePart, FileChange, GraphRow, RepoInfo};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -22,6 +23,8 @@ pub enum PanelEvent {
     OpenFileAt(PathBuf, usize, usize),
     /// Show the side-by-side diff of a changed file.
     OpenDiff(PathBuf),
+    /// Open the merge window of a conflicted file.
+    OpenMerge(PathBuf),
     GitChanged(HashMap<String, ChangeKind>, Option<String>),
     /// A message for the notifications (an error opens them).
     Notify(String, bool),
@@ -41,6 +44,9 @@ pub enum GitOp {
     NewBranch(String),
     DeleteBranch { name: String, force: bool },
     Rollback(Vec<(String, ChangeKind)>),
+    /// Commit the merge / go on with the rebase once every conflict is resolved.
+    ContinueMerge { kind: MergeKind, message: Option<String>, files: Vec<String>, push: bool },
+    AbortMerge(MergeKind),
 }
 
 impl GitOp {
@@ -53,12 +59,15 @@ impl GitOp {
             GitOp::NewBranch(name) => format!("Creating {}…", name.trim()),
             GitOp::DeleteBranch { name, .. } => format!("Deleting {name}…"),
             GitOp::Rollback(_) => "Rolling back…".into(),
+            GitOp::ContinueMerge { kind: MergeKind::Merge, .. } => "Committing the merge…".into(),
+            GitOp::ContinueMerge { kind, .. } => format!("Continuing the {}…", kind.noun().to_lowercase()),
+            GitOp::AbortMerge(kind) => format!("Aborting the {}…", kind.noun().to_lowercase()),
         }
     }
 
     /// Git rewrites files: the editors' unsaved text has to reach disk first.
     fn touches_files(&self) -> bool {
-        matches!(self, GitOp::Pull | GitOp::Switch { .. } | GitOp::Rollback(_))
+        matches!(self, GitOp::Pull | GitOp::Switch { .. } | GitOp::Rollback(_) | GitOp::ContinueMerge { .. } | GitOp::AbortMerge(_))
     }
 
     fn needs_remote(&self) -> bool {
@@ -226,6 +235,12 @@ pub struct GitPanel {
     confirm_rollback: Option<Vec<(String, ChangeKind)>>,
     /// Right-click menu of a changed file: its index and where.
     row_menu: Option<(usize, Point<Pixels>)>,
+    /// A merge / rebase / cherry-pick / revert that stopped on conflicts.
+    pub merge: Option<MergeInfo>,
+    /// Every file that had conflicts in it: staged again when the merge is committed.
+    merge_files: HashSet<String>,
+    /// "Abort the merge?" is asked.
+    confirm_abort: bool,
     changes: Vec<FileChange>,
     unchecked: HashSet<String>,
     message: Entity<TextInput>,
@@ -264,6 +279,9 @@ impl GitPanel {
             confirm_delete: None,
             confirm_rollback: None,
             row_menu: None,
+            merge: None,
+            merge_files: HashSet::new(),
+            confirm_abort: false,
             changes: Vec::new(),
             unchecked: HashSet::new(),
             message,
@@ -285,13 +303,21 @@ impl GitPanel {
                 .background_spawn(async move {
                     let info = graphyne_git::discover(&root)?;
                     let changes = graphyne_git::status(&info.root).unwrap_or_default();
-                    Some((info, changes))
+                    let merge = graphyne_git::merge::merge_info(&info.root);
+                    Some((info, changes, merge))
                 })
                 .await;
             this.update(cx, |this, cx| {
                 match result {
-                    Some((info, changes)) => {
+                    Some((info, changes, merge)) => {
                         let map = changes.iter().map(|c| (c.rel_path.clone(), c.kind)).collect();
+                        if merge.is_some() {
+                            this.merge_files.extend(changes.iter().filter(|c| c.kind == ChangeKind::Conflicted).map(|c| c.rel_path.clone()));
+                        } else {
+                            this.merge_files.clear();
+                            this.confirm_abort = false;
+                        }
+                        this.merge = merge;
                         this.repo_root = Some(info.root.clone());
                         this.branch = Some(info.branch.clone());
                         this.info = Some(info.clone());
@@ -302,6 +328,7 @@ impl GitPanel {
                         this.repo_root = None;
                         this.branch = None;
                         this.info = None;
+                        this.merge = None;
                         this.changes.clear();
                         cx.emit(PanelEvent::GitChanged(HashMap::new(), None));
                     }
@@ -351,6 +378,8 @@ impl GitPanel {
                         GitOp::NewBranch(name) => cli::create_branch(&root, &name).map(|_| format!("Created branch {}", name.trim())),
                         GitOp::DeleteBranch { name, force } => cli::delete_branch(&root, &name, force).map(|_| format!("Deleted branch {name}")),
                         GitOp::Rollback(files) => cli::rollback(&root, &files).map(|_| format!("Rolled back {}", plural(files.len(), "file"))),
+                        GitOp::ContinueMerge { kind, message, files, .. } => cli::continue_merge(&root, kind, message.as_deref(), &files),
+                        GitOp::AbortMerge(kind) => cli::abort_merge(&root, kind),
                     }
                 })
                 .await;
@@ -358,10 +387,20 @@ impl GitPanel {
                 this.op = None;
                 match result {
                     Ok(msg) => {
-                        if op.needs_remote() {
+                        if op.needs_remote() || matches!(op, GitOp::ContinueMerge { .. } | GitOp::AbortMerge(_)) {
                             cx.emit(PanelEvent::Notify(msg.clone(), false));
                         }
                         this.status = Some((msg.into(), false));
+                        if let GitOp::ContinueMerge { push, .. } = op {
+                            this.message.update(cx, |m, cx| m.set_text("", cx));
+                            this.confirm_abort = false;
+                            if push {
+                                this.op = None;
+                                this.refresh(cx);
+                                this.run_op(GitOp::Push, cx);
+                                return;
+                            }
+                        }
                     }
                     Err(e) => match op {
                         GitOp::DeleteBranch { name, force: false } if graphyne_git::cli::is_not_merged(&e) => this.confirm_delete = Some(name),
@@ -379,6 +418,12 @@ impl GitPanel {
             .ok();
         })
         .detach();
+    }
+
+    /// A line for the status under the Commit button (from the merge window).
+    pub fn set_status(&mut self, text: impl Into<SharedString>, error: bool, cx: &mut Context<Self>) {
+        self.status = Some((text.into(), error));
+        cx.notify();
     }
 
     fn ask_rollback(&mut self, files: Vec<(String, ChangeKind)>, cx: &mut Context<Self>) {
@@ -498,7 +543,88 @@ impl GitPanel {
             )
     }
 
+    /// The Commit button while a merge waits: commit it (or go on with the rebase) once the
+    /// conflicts are resolved.
+    fn finish_merge(&mut self, merge: MergeInfo, push: bool, cx: &mut Context<Self>) {
+        let left = self.changes.iter().filter(|c| c.kind == ChangeKind::Conflicted).count();
+        if left > 0 {
+            self.status = Some((format!("Resolve the conflicts first: {} left", plural(left, "file")).into(), true));
+            cx.notify();
+            return;
+        }
+        let message = Some(self.message.read(cx).text().to_string()).filter(|m| !m.trim().is_empty());
+        let files: Vec<String> = self.merge_files.iter().cloned().collect();
+        self.run_op(GitOp::ContinueMerge { kind: merge.kind, message, files, push }, cx);
+    }
+
+    fn render_merge_banner(&self, merge: &MergeInfo, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let left = self.changes.iter().filter(|c| c.kind == ChangeKind::Conflicted).count();
+        let kind = merge.kind;
+        let small_button = |id: &'static str, label: &'static str, danger: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(24.))
+                .px(px(10.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_size(px(theme::UI_SMALL))
+                .when(danger, |d| d.bg(color(c::RED)).text_color(color(0xFFFFFF)).hover(|s| s.bg(color_a(c::RED, 0.85))))
+                .when(!danger, |d| d.border_1().border_color(color(c::BORDER)).text_color(color(c::TEXT)).hover(|s| s.bg(color(c::HOVER))))
+                .child(label)
+        };
+        let accent = if left > 0 { c::RED } else { c::GIT_ADDED };
+        div()
+            .mx(px(8.))
+            .mb(px(6.))
+            .p(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .rounded(px(6.))
+            .bg(color_a(accent, 0.07))
+            .border_1()
+            .border_color(color_a(accent, 0.35))
+            .text_size(px(theme::UI_SMALL))
+            .child(div().text_color(color(c::TEXT)).font_weight(gpui::FontWeight::MEDIUM).child(format!("{} in progress", kind.noun())))
+            .child(div().text_color(color(c::TEXT_MUTED)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(merge.title.clone()))
+            .child(div().text_color(color(accent)).child(if left > 0 {
+                format!("{} with conflicts: click one to resolve it", plural(left, "file"))
+            } else if kind == MergeKind::Merge {
+                "All conflicts resolved: commit the merge below".to_string()
+            } else {
+                format!("All conflicts resolved: continue the {} below", kind.noun().to_lowercase())
+            }))
+            .child(if self.confirm_abort {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .pt(px(2.))
+                    .child(div().text_color(color(c::TEXT_MUTED)).child(format!("Abort the {}? Every file goes back to how it was before it.", kind.noun().to_lowercase())))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(small_button("merge-abort-yes", "Abort", true).on_click(cx.listener(move |this, _, _, cx| this.run_op(GitOp::AbortMerge(kind), cx))))
+                            .child(small_button("merge-abort-no", "Keep going", false).on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_abort = false;
+                                cx.notify();
+                            }))),
+                    )
+            } else {
+                div().flex().pt(px(2.)).child(small_button("merge-abort", "Abort…", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.confirm_abort = true;
+                    cx.notify();
+                })))
+            })
+    }
+
     fn commit(&mut self, force: bool, push: bool, cx: &mut Context<Self>) {
+        if let Some(merge) = self.merge.clone() {
+            return self.finish_merge(merge, push, cx);
+        }
         let Some(repo_root) = self.repo_root.clone() else { return };
         if self.busy {
             return;
@@ -673,7 +799,10 @@ impl Render for GitPanel {
                     .rounded(px(5.))
                     .hover(|s| s.bg(color(c::HOVER)))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::OpenDiff(path.clone()))))
+                    .on_click({
+                        let conflicted = ch.kind == ChangeKind::Conflicted;
+                        cx.listener(move |_, _, _, cx| cx.emit(if conflicted { PanelEvent::OpenMerge(path.clone()) } else { PanelEvent::OpenDiff(path.clone()) }))
+                    })
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         this.row_menu = Some((ix, ev.position));
                         cx.notify();
@@ -795,6 +924,7 @@ impl Render for GitPanel {
                     })
                     .child(small_icon_button("git-refresh", Icon::Refresh, color(c::TEXT_MUTED)).tooltip(tooltip("Refresh", None)).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),
             )
+            .when_some(self.merge.clone(), |d, m| d.child(self.render_merge_banner(&m, cx)))
             .child(div().id("changes").flex_1().min_h(px(0.)).overflow_y_scroll().child(list))
             .when(!blocked.is_empty(), |d| {
                 d.child(
@@ -873,7 +1003,11 @@ impl Render for GitPanel {
                                     .cursor_pointer()
                                     .hover(|s| s.bg(color(0x5294F7)))
                                     .child(icon(Icon::Commit, 13., color(0xFFFFFF)))
-                                    .child(format!("Commit {checked_count}"))
+                                    .child(match self.merge.as_ref().map(|m| m.kind) {
+                                        Some(MergeKind::Merge) => "Commit Merge".to_string(),
+                                        Some(kind) => format!("Continue {}", kind.noun()),
+                                        None => format!("Commit {checked_count}"),
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| this.commit(false, false, cx))),
                             )
                             .when(has_remote, |d| {
