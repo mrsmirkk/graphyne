@@ -10,7 +10,7 @@ use crate::plugins_page::PluginsPage;
 use crate::settings_page::SettingsPage;
 use crate::theme::{self, c, color, color_a};
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, SharedString, Subscription, Task, Window, div, px};
+use gpui::{App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, div, px};
 use graphyne_core::session::{TabKind, TabState};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -88,6 +88,36 @@ pub struct EditorPane {
     opening: HashMap<PathBuf, bool>,
     /// The project's database connections (console and table tabs use them).
     pub db: Option<Entity<DbStore>>,
+    /// Which half of a split this pane is (`Some(true)`: the right one); `None` when not split.
+    pub side: Option<bool>,
+}
+
+/// A tab being dragged: to another place in its strip or to the other half of a split.
+#[derive(Clone)]
+pub struct DraggedTab {
+    pane: WeakEntity<EditorPane>,
+    pane_id: EntityId,
+    ix: usize,
+    title: SharedString,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .h(px(26.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .bg(color(c::POPUP))
+            .border_1()
+            .border_color(color(c::POPUP_BORDER))
+            .shadow_md()
+            .font_family(theme::fonts().ui)
+            .text_size(px(theme::UI_TEXT))
+            .text_color(color(c::TEXT))
+            .child(self.title.clone())
+    }
 }
 
 /// What a tab shows: icon kind, title, full path for the tooltip / list, unsaved changes.
@@ -134,6 +164,7 @@ impl EditorPane {
             tab_list_closed_at: None,
             opening: HashMap::new(),
             db: None,
+            side: None,
         }
     }
 
@@ -145,6 +176,78 @@ impl EditorPane {
 
     pub fn active_item(&self) -> Option<&PaneItem> {
         self.items.get(self.active)
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    /// The pane's own focus (inside it are its tabs' editors).
+    pub fn root_focus(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    /// Index of the tab showing `path` as a file (editor or hex view).
+    pub fn index_of(&self, path: &Path, cx: &App) -> Option<usize> {
+        let key = graphyne_lsp::convert::path_key(path);
+        self.items.iter().position(|i| i.path(cx).is_some_and(|p| graphyne_lsp::convert::path_key(&p) == key))
+    }
+
+    pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix < self.items.len() {
+            self.active = ix;
+            self.focus_active(window, cx);
+            cx.emit(PaneEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Take a tab out (to put it into the other half of a split); nothing is saved or closed.
+    pub fn take_item(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<PaneItem> {
+        if ix >= self.items.len() {
+            return None;
+        }
+        let item = self.items.remove(ix);
+        if self.active > ix || self.active >= self.items.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        cx.emit(PaneEvent::Changed);
+        cx.notify();
+        Some(item)
+    }
+
+    /// Put a tab in at `at` (the end when `None`) and show it.
+    pub fn insert_item(&mut self, item: PaneItem, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let at = at.unwrap_or(self.items.len()).min(self.items.len());
+        self.items.insert(at, item);
+        self.active = at;
+        self.focus_active(window, cx);
+        cx.emit(PaneEvent::Changed);
+        cx.notify();
+    }
+
+    /// A tab dropped on this pane (`at`: before that tab; `None`: at the end).
+    fn drop_tab(&mut self, tab: &DraggedTab, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if tab.pane_id == cx.entity_id() {
+            if tab.ix >= self.items.len() {
+                return;
+            }
+            let item = self.items.remove(tab.ix);
+            let mut at = at.unwrap_or(self.items.len() + 1);
+            if at > tab.ix {
+                at -= 1;
+            }
+            self.insert_item(item, Some(at), window, cx);
+            return;
+        }
+        let Some(source) = tab.pane.upgrade() else { return };
+        if let Some(item) = source.update(cx, |p, cx| p.take_item(tab.ix, cx)) {
+            self.insert_item(item, at, window, cx);
+        }
     }
 
     pub fn active_editor(&self) -> Option<Entity<Editor>> {
@@ -461,7 +564,7 @@ impl EditorPane {
                 PaneItem::Editor(e) => {
                     let e = e.read(cx);
                     let (cursor, anchor, scroll_line, scroll_x) = e.view_state();
-                    TabState { kind: TabKind::File, path: e.path.clone(), cursor, anchor, scroll_line, scroll_x, folds: e.folded_rows(), ..Default::default() }
+                    TabState { kind: TabKind::File, path: e.path.clone(), cursor, anchor, scroll_line, scroll_x, folds: e.folded_rows(), wrap: e.wrap_override, ..Default::default() }
                 }
                 PaneItem::Hex(h) => TabState { kind: TabKind::File, path: Some(h.read(cx).path.clone()), ..Default::default() },
                 PaneItem::Diff(d) => TabState { kind: TabKind::Diff, path: Some(d.read(cx).path.clone()), ..Default::default() },
@@ -515,6 +618,7 @@ impl EditorPane {
                             let editor = this.new_editor(path, buffer, cx);
                             editor.update(cx, |e, cx| {
                                 e.set_folded_rows(tab.folds, cx);
+                                e.wrap_override = tab.wrap;
                                 e.restore_view(tab.cursor, tab.anchor, tab.scroll_line, tab.scroll_x, cx);
                             });
                             PaneItem::Editor(editor)
@@ -967,6 +1071,12 @@ impl Render for EditorPane {
                         cx.notify();
                     }))
                     .on_mouse_down(gpui::MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(ix, window, cx)))
+                    .on_drag(
+                        DraggedTab { pane: cx.entity().downgrade(), pane_id: cx.entity_id(), ix, title: short_name(&info.title, 30).into() },
+                        |tab, _, _, cx| cx.new(|_| tab.clone()),
+                    )
+                    .drag_over::<DraggedTab>(|s, _, _, _| s.border_color(color(c::ACCENT)))
+                    .on_drop(cx.listener(move |this, tab: &DraggedTab, window, cx| this.drop_tab(tab, Some(ix), window, cx)))
                     .child(tab_icon(info))
                     // Long names are shortened with "…" (extension kept); the tooltip has the full path.
                     .child(div().max_w(px(280.)).whitespace_nowrap().overflow_hidden().child(short_name(&info.title, 30)))
@@ -1025,7 +1135,33 @@ impl Render for EditorPane {
                 }))
         });
         let tab_list = self.tab_list_open.then(|| self.render_tab_list(&infos, cx));
-        let header = island_header().child(strip).children(list_button);
+        // Split the editor: the active tab moves to the other half.
+        let split_tip = match self.side {
+            Some(true) => "Move to the Left Half",
+            Some(false) => "Move to the Right Half",
+            None => "Split Right: Move This Tab There",
+        };
+        let split_keys = crate::keymap::shortcut("split_move", cx);
+        let split_button = (!self.items.is_empty()).then(|| {
+            div()
+                .id("split-button")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(26.))
+                .ml(px(2.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(c::HOVER)))
+                .child(icon(if self.side == Some(true) { Icon::PanelLeft } else { Icon::PanelRight }, 14., color(c::TEXT_MUTED)))
+                .tooltip(move |w, cx| tooltip(SharedString::from(match &split_keys {
+                    Some(k) => format!("{split_tip} ({k})"),
+                    None => split_tip.to_string(),
+                }), None)(w, cx))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::SplitMove), cx))
+        });
+        let header = island_header().child(strip).children(list_button).children(split_button);
         let body: gpui::AnyElement = match self.items.get(self.active) {
             Some(PaneItem::Editor(e)) => e.clone().into_any_element(),
             Some(PaneItem::Hex(h)) => h.clone().into_any_element(),
@@ -1038,10 +1174,14 @@ impl Render for EditorPane {
         };
         let problems = self.render_problems(cx);
         island()
+            .id("editor-pane")
             .track_focus(&self.focus_handle)
             .size_full()
             .relative()
             .font_family(theme::fonts().ui)
+            // A tab dropped anywhere else on the pane goes to the end of its strip.
+            .drag_over::<DraggedTab>(|s, _, _, _| s.border_color(color_a(c::ACCENT, 0.6)))
+            .on_drop(cx.listener(|this, tab: &DraggedTab, window, cx| this.drop_tab(tab, None, window, cx)))
             .child(header)
             .child(div().flex_1().min_h(px(0.)).relative().child(body).children(problems))
             .children(tab_list)

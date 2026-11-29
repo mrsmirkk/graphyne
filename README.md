@@ -86,6 +86,13 @@ single portable `.exe`.
   `←` `→` `Home` `End` act on each.
 - **Go to Line** (`Ctrl+G`, `line:column`), **Recent Files** (`Ctrl+E`), **Back / Forward**
   through the places you jumped from (`Ctrl+Alt+←` / `→` or `Alt+←` / `→`).
+- **Two files side by side**: `Ctrl+\` (or the button at the right of the tabs) moves the tab
+  to the other half; tabs can be dragged between the halves and along the tab strip, and the
+  divider dragged. A file is open in one half only, so its edits never diverge. The split
+  is restored with the session.
+- **Soft wrap**: long lines go on in the rows below, indented like the line, with `↑` `↓`
+  moving by those rows. On for Markdown and text files (Settings → Editor: off / text files /
+  all files); `Alt+Z` or `Alt+Shift+Z` turns it on or off for one file, remembered with the tab.
 - **Smart selection** (`Ctrl+W` / `Ctrl+Shift+W`), line duplicate / delete / move, toggle comment.
 - **Postfix templates**: type `expr.if`, `.for`, `.not`, `.sout` … and press `Tab`.
 - **"N usages"** above declarations, **Structure** panel, breadcrumbs in the status bar.
@@ -396,6 +403,8 @@ Windows' order). `GRAPHYNE_STARTUP_TRACE=1` prints where start-up time goes.
 | SQL console: run statement / selection | `Ctrl+Enter` |
 | Find / replace in the file, next / previous match | `Ctrl+F` / `Ctrl+H`, `F3` / `Shift+F3` |
 | Go to line, recent files | `Ctrl+G`, `Ctrl+E` |
+| Split: move the tab to the other half | `Ctrl+\` |
+| Soft wrap on / off for this file | `Alt+Z` (also `Alt+Shift+Z`: the NVIDIA overlay often takes `Alt+Z`) |
 | Back / forward | `Ctrl+Alt+←` / `Ctrl+Alt+→` (also `Alt+←` / `Alt+→`) |
 | Rename, find usages, reformat code | `Shift+F6`, `Alt+F7`, `Ctrl+Alt+L` |
 | Git: pull | `Ctrl+T` (push, fetch, branches and blame: Search Everywhere, or bind them in Keymap) |

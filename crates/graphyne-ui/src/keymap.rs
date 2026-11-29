@@ -33,6 +33,7 @@ pub static COMMANDS: &[Command] = &[
     cmd!("search_everywhere", "Search Everywhere (files, symbols, actions)", "General", "Workspace", ["mod-k", "mod-shift-o"], actions::SearchEverywhere),
     cmd!("find_in_files", "Find in Files", "General", "Workspace", ["mod-shift-f"], actions::FindInFiles),
     cmd!("recent_files", "Recent Files", "General", "Workspace", ["mod-e"], actions::RecentFiles),
+    cmd!("split_move", "Split: Move Tab to the Other Half", "Files and tabs", "Workspace", ["mod-\\"], actions::SplitMove),
     cmd!("navigate_back", "Back (to the previous place)", "General", "Workspace", ["mod-alt-left", "alt-left"], actions::NavigateBack),
     cmd!("navigate_forward", "Forward", "General", "Workspace", ["mod-alt-right", "alt-right"], actions::NavigateForward),
     cmd!("settings", "Settings", "General", "Workspace", ["mod-,"], actions::OpenSettings),
@@ -88,6 +89,8 @@ pub static COMMANDS: &[Command] = &[
     cmd!("unselect_occurrence", "Remove Last Occurrence", "Editor", "Editor", ["alt-shift-j"], editor::UnselectOccurrence),
     cmd!("select_all_occurrences", "Select All Occurrences", "Editor", "Editor", ["mod-alt-shift-j"], editor::SelectAllOccurrences),
     cmd!("shrink_selection", "Shrink Selection", "Editor", "Editor", ["mod-shift-w"], editor::ShrinkSelection),
+    // Alt+Z as in VS Code; the NVIDIA overlay takes it on many PCs, hence Alt+Shift+Z too.
+    cmd!("toggle_soft_wrap", "Soft Wrap: On / Off for This File", "Editor", "Editor", ["alt-z", "alt-shift-z"], editor::ToggleSoftWrap),
     // Shift+- arrives as "_" and Shift+= as "+": both spellings are bound.
     cmd!("fold", "Fold", "Editor", "Editor", ["mod--"], editor::FoldRegion),
     cmd!("unfold", "Unfold", "Editor", "Editor", ["mod-="], editor::UnfoldRegion),

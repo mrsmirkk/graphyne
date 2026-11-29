@@ -35,6 +35,7 @@ mod lsp;
 mod markdown;
 mod multicursor;
 mod navigate;
+mod wrap;
 
 use lsp::LspState;
 
@@ -72,8 +73,32 @@ pub enum EditorEvent {
 enum RowKind {
     /// `col_to_byte`: caret byte per column (before inlay hints); `char_start`: where each
     /// char's glyph begins (after inlay hints).
-    Line { row: usize, line: ShapedLine, col_to_byte: Arc<Vec<usize>>, char_start: Arc<Vec<usize>> },
+    /// With soft wrap a line takes several rows: `seg` are the columns this row shows,
+    /// `base` the display byte where it starts, `last` whether it is the line's last row.
+    /// `indent`: a wrapped line's later rows start at the line's indentation.
+    Line { row: usize, line: ShapedLine, col_to_byte: Arc<Vec<usize>>, char_start: Arc<Vec<usize>>, seg: Range<usize>, base: usize, last: bool, indent: Pixels },
     Lens { label: SharedString, indent_x: Pixels },
+}
+
+impl RowKind {
+    /// Where the caret before column `col` is on this row, if this row shows that column.
+    fn x_of(&self, col: usize) -> Option<Pixels> {
+        let RowKind::Line { line, col_to_byte, seg, base, last, indent, .. } = self else { return None };
+        let shown = col >= seg.start && (col < seg.end || (*last && col >= seg.end));
+        if !shown {
+            return None;
+        }
+        let c = col.min(col_to_byte.len() - 1);
+        Some(*indent + line.x_for_index(col_to_byte[c].saturating_sub(*base)))
+    }
+
+    /// The column of a display byte of this row (`byte` relative to the row), kept within it.
+    fn col_of(&self, byte: usize, line_len: usize) -> Option<usize> {
+        let RowKind::Line { char_start, seg, base, last, .. } = self else { return None };
+        let col = char_start.partition_point(|b| *b < byte + base);
+        let end = if *last { line_len } else { seg.end.saturating_sub(1).max(seg.start) };
+        Some(col.clamp(seg.start, end.max(seg.start)))
+    }
 }
 
 #[derive(Clone)]
@@ -158,6 +183,10 @@ pub struct Editor {
     find_bar: Option<find::FindBar>,
     /// Git blame column ("Annotate with Git Blame").
     blame: Option<blame::Blame>,
+    /// Soft wrap: rows per line at the current width (`None`: lines don't wrap).
+    wrap: Option<wrap::WrapCache>,
+    /// Alt+Z's choice for this file, over the setting.
+    pub(crate) wrap_override: Option<bool>,
     prompt: Option<navigate::Prompt>,
     usages: Option<navigate::UsagesPopup>,
     pub secrets: Arc<Vec<SecretFinding>>,
@@ -226,6 +255,8 @@ impl Editor {
             bp_edit: None,
             find_bar: None,
             blame: None,
+            wrap: None,
+            wrap_override: None,
             carets: Vec::new(),
             prompt: None,
             usages: None,
@@ -696,6 +727,9 @@ impl Editor {
     }
 
     fn vertical(&mut self, delta: isize, select: bool, cx: &mut Context<Self>) {
+        if self.wrap.is_some() {
+            return self.vertical_wrapped(delta, select, cx);
+        }
         let (row, col) = self.buffer.row_col(self.sel.head);
         let goal = self.goal_col.unwrap_or(col);
         let last = self.buffer.len_lines().saturating_sub(1) as isize;
@@ -1601,10 +1635,10 @@ impl Editor {
                 line_rows.first().copied()?
             }
         };
-        let RowKind::Line { row, line, char_start, .. } = &row_layout.kind else { return None };
-        let x = position.x - layout.text_x;
+        let RowKind::Line { row, line, indent, .. } = &row_layout.kind else { return None };
+        let x = position.x - layout.text_x - *indent;
         let byte = if x <= px(0.) { 0 } else { line.closest_index_for_x(x) };
-        let col = char_start.partition_point(|b| *b < byte).min(self.buffer.line_len(*row));
+        let col = row_layout.kind.col_of(byte, self.buffer.line_len(*row))?.min(self.buffer.line_len(*row));
         Some(self.buffer.line_to_char(*row) + col)
     }
 
@@ -1780,14 +1814,16 @@ impl Editor {
         let (dx, dy) = if event.modifiers.shift && delta.x == px(0.) { (delta.y, px(0.)) } else { (delta.x, delta.y) };
         self.restore_top = None;
         self.scroll_y = (self.scroll_y - dy).max(px(0.));
-        self.scroll_x = (self.scroll_x - dx).max(px(0.));
+        if self.wrap.is_none() {
+            self.scroll_x = (self.scroll_x - dx).max(px(0.));
+        }
         self.clamp_scroll();
         cx.notify();
     }
 
     fn total_display_rows(&self) -> usize {
         let hidden: usize = self.hidden.iter().map(|(s, e)| e - s).sum();
-        self.buffer.len_lines() - hidden.min(self.buffer.len_lines()) + self.lenses.len() - self.hidden_lenses_before(usize::MAX)
+        self.buffer.len_lines() - hidden.min(self.buffer.len_lines()) + self.lenses.len() - self.hidden_lenses_before(usize::MAX) + self.wrap_extra_total()
     }
 
     /// The selected characters (empty at the caret).
@@ -1887,7 +1923,7 @@ impl Editor {
         // A hidden row shows where its fold header is.
         let row = self.hidden_span(row).map_or(row, |(header, _)| header);
         let hidden_rows: usize = self.hidden.iter().take_while(|(_, e)| *e < row).map(|(s, e)| e - s).sum();
-        row - hidden_rows + self.lenses.partition_point(|(r, _)| *r <= row) - self.hidden_lenses_before(row)
+        row - hidden_rows + self.lenses.partition_point(|(r, _)| *r <= row) - self.hidden_lenses_before(row) + self.wrap_extra_before(row)
     }
 
     /// Settings changed: re-derive what depends on them (usage hints).
@@ -2060,6 +2096,14 @@ impl Editor {
 }
 
 // ---------- free helpers ----------
+
+/// The right end of a row's text.
+fn line_x_end(kind: &RowKind) -> Pixels {
+    match kind {
+        RowKind::Line { line, indent, .. } => *indent + line.width,
+        RowKind::Lens { .. } => px(0.),
+    }
+}
 
 fn floor_char_boundary(s: &str, max: usize) -> usize {
     if max >= s.len() {
@@ -2293,6 +2337,58 @@ struct PaintRow {
     inline: Option<ShapedLine>,
     /// Fold arrow: Some(true) folded (shows `⋯` after the text), Some(false) foldable.
     fold: Option<bool>,
+    /// A wrapped line's second or later row: no line number or markers in the gutter.
+    cont: bool,
+}
+
+impl PaintRow {
+    fn kind_is_last(&self) -> bool {
+        matches!(self.kind, RowKind::Line { last: true, .. })
+    }
+}
+
+/// The runs of `runs` (over one display string) that fall in `range`, cut to it.
+fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for run in runs {
+        let (start, end) = (at, at + run.len);
+        at = end;
+        let (s, e) = (start.max(range.start), end.min(range.end));
+        if s < e {
+            out.push(TextRun { len: e - s, ..run.clone() });
+        }
+    }
+    out
+}
+
+/// Row `k` (k ≥ 1) of a wrapped line, cut from the line's display text and runs.
+fn wrapped_row(
+    starts: &[usize],
+    k: usize,
+    row: usize,
+    parts: &Option<(String, Vec<TextRun>, Arc<Vec<usize>>, Arc<Vec<usize>>, usize)>,
+    text_system: &Arc<gpui::WindowTextSystem>,
+    font_size: Pixels,
+    y: Pixels,
+    char_width: Pixels,
+) -> Option<PaintRow> {
+    let (display, runs, col_to_byte, char_start, indent_cols) = parts.as_ref()?;
+    let start_col = *starts.get(k)?;
+    let last = k + 1 >= starts.len();
+    let end_col = starts.get(k + 1).copied().unwrap_or(col_to_byte.len() - 1);
+    let base = col_to_byte[start_col.min(col_to_byte.len() - 1)];
+    let end = if last { display.len() } else { col_to_byte[end_col.min(col_to_byte.len() - 1)] };
+    let text = SharedString::from(display.get(base..end)?.to_string());
+    let line = text_system.shape_line(text, font_size, &slice_runs(runs, base..end), None);
+    Some(PaintRow {
+        y,
+        kind: RowKind::Line { row, line, col_to_byte: col_to_byte.clone(), char_start: char_start.clone(), seg: start_col..end_col, base, last, indent: char_width * *indent_cols as f32 },
+        row: Some(row),
+        inline: None,
+        fold: None,
+        cont: true,
+    })
 }
 
 struct PaintState {
@@ -2337,15 +2433,25 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             let char_width = text_system.advance(font_id, font_size, 'm').map(|s| s.width).unwrap_or(px(8.));
 
             let focused = prepaint_editor.read(cx).focus_handle.is_focused(window);
+            let wrap_setting = crate::app_settings::get(cx).soft_wrap;
             // Autoscroll before computing the viewport.
             prepaint_editor.update(cx, |e, _| {
                 let digits = (e.buffer.len_lines().max(1) as f32).log10().floor() as usize + 1;
-                let gutter = px(18.) + char_width * digits.max(3) as f32 + px(22. + FOLD_W);
+                let blame_w = if e.blame.is_some() { char_width * blame::BLAME_CHARS as f32 + px(14.) } else { px(0.) };
+                let gutter = blame_w + px(18.) + char_width * digits.max(3) as f32 + px(22. + FOLD_W);
+                // Soft wrap: as many columns as fit left of the scrollbar.
+                let cols = ((bounds.size.width - gutter - px(28.)) / char_width).floor().max(20.) as usize;
+                let wanted = e.wrap_wanted(&wrap_setting);
+                e.update_wrap(wanted.then_some(cols));
+                if e.wrap.is_some() {
+                    e.scroll_x = px(0.);
+                }
                 e.reveal_caret();
                 if e.autoscroll || e.center_on_cursor {
                     e.restore_top = None;
                     let (row, col) = e.buffer.row_col(e.sel.head);
-                    let drow = e.display_row(row) as f32;
+                    let starts = e.line_starts(row);
+                    let drow = (e.display_row(row) + Editor::row_of_col(&starts, col)) as f32;
                     let top = line_height * drow;
                     let view_h = bounds.size.height;
                     if e.center_on_cursor {
@@ -2357,7 +2463,9 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                     }
                     let cx_pos = char_width * col as f32;
                     let text_w = bounds.size.width - gutter - px(20.);
-                    if cx_pos < e.scroll_x {
+                    if e.wrap.is_some() {
+                        // Nothing to scroll sideways.
+                    } else if cx_pos < e.scroll_x {
                         e.scroll_x = (cx_pos - char_width * 4.).max(px(0.));
                     } else if cx_pos > e.scroll_x + text_w {
                         e.scroll_x = cx_pos - text_w + char_width * 4.;
@@ -2404,7 +2512,8 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 if e.display_row(mid) < first_display { lo = mid + 1 } else { hi = mid }
             }
             let mut items: Vec<(usize, Option<usize>, Option<SharedString>)> = Vec::new(); // (display_row, buffer_row, lens)
-            let mut r = lo;
+            // The line before may end in rows still on screen (soft wrap).
+            let mut r = lo.saturating_sub(1);
             while r < len_lines && items.len() < visible + 1 {
                 if let Some((_, last_hidden)) = e.hidden_span(r) {
                     r = last_hidden + 1;
@@ -2416,8 +2525,11 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                         items.push((d - 1, None, Some(e.lenses[ix].1.clone())));
                     }
                 }
-                if d >= first_display {
-                    items.push((d, Some(r), None));
+                let rows_of_line = e.wrap.as_ref().map_or(1, |_| e.line_starts(r).len());
+                for k in 0..rows_of_line {
+                    if d + k >= first_display && d + k <= first_display + visible + 1 {
+                        items.push((d + k, Some(r), None));
+                    }
                 }
                 if d > first_display + visible {
                     break;
@@ -2453,8 +2565,11 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             let lsp_diags = e.lsp.diags.clone();
             let use_lsp_diags = e.lsp.client.is_some();
 
-            let mut rows = Vec::new();
+            let mut rows: Vec<PaintRow> = Vec::new();
             let mut span_ix = 0;
+            // The line last shaped: its display text, runs and column maps (for its next rows).
+            let mut line_parts: Option<(String, Vec<TextRun>, Arc<Vec<usize>>, Arc<Vec<usize>>, usize)> = None;
+            let mut line_parts_row: Option<usize> = None;
             for (d, buffer_row, lens) in items {
                 let y = y_offset + line_height * (d as f32 - first_display as f32);
                 if let Some(label) = lens {
@@ -2463,10 +2578,25 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                         e.lenses.iter().find(|(lr, l)| *l == label && e.display_row(*lr) == d + 1).map(|(lr, _)| *lr).unwrap_or(0)
                     });
                     let indent = e.buffer.indentation(next_row).chars().count();
-                    rows.push(PaintRow { y, kind: RowKind::Lens { label, indent_x: char_width * indent as f32 }, row: None, inline: None, fold: None });
+                    rows.push(PaintRow { y, kind: RowKind::Lens { label, indent_x: char_width * indent as f32 }, row: None, inline: None, fold: None, cont: false });
                     continue;
                 }
                 let Some(row) = buffer_row else { continue };
+                // Soft wrap: which of the line's rows this is.
+                let k = if e.wrap.is_some() { d.saturating_sub(e.display_row(row)) } else { 0 };
+                // A wrapped line's later rows: cut from the line shaped for an earlier row.
+                if k > 0 && line_parts_row == Some(row) {
+                    if let Some(next) = wrapped_row(&e.line_starts(row), k, row, &line_parts, &text_system, font_size, y, char_width) {
+                        let inline = if next.kind_is_last() {
+                            // Debugger values go after the line's last row.
+                            rows.iter_mut().rev().find(|p| p.row == Some(row) && !p.cont).and_then(|p| p.inline.take())
+                        } else {
+                            None
+                        };
+                        rows.push(PaintRow { inline, ..next });
+                    }
+                    continue;
+                }
                 // Only what can be drawn (MAX_RENDER_COLS): a minified file's single line of
                 // megabytes is not copied and walked on every frame.
                 let text = e.buffer.line_prefix(row, MAX_RENDER_COLS);
@@ -2556,7 +2686,14 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 } else {
                     display
                 };
-                let shaped = text_system.shape_line(display.into(), font_size, &runs, None);
+                // Soft wrap: the first row shows the line up to its second row's start.
+                let starts = if e.wrap.is_some() { e.line_starts(row) } else { vec![0] };
+                let seg_end = starts.get(1).copied().unwrap_or(col_to_byte.len() - 1);
+                let first_end = if starts.len() > 1 { col_to_byte[seg_end.min(col_to_byte.len() - 1)] } else { display.len() };
+                let shaped = text_system.shape_line(SharedString::from(display[..first_end].to_string()), font_size, &slice_runs(&runs, 0..first_end), None);
+                let indent_cols = e.wrap_cols().map_or(0, |c| wrap::indent_cols(&text, c));
+                line_parts = Some((display.clone(), runs.clone(), Arc::new(col_to_byte.clone()), Arc::new(char_start.clone()), indent_cols));
+                line_parts_row = Some(row);
                 // Inline debugger values ("name = value") for lines of the paused function.
                 let inline = match (exec_line, func_start) {
                     (Some(exec), Some(start)) if row >= start && row <= exec && !locals.is_empty() => {
@@ -2586,12 +2723,21 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                     }
                     _ => None,
                 };
+                if k > 0 {
+                    // The line's first rows are above the screen: start at this one.
+                    if let Some(next) = wrapped_row(&starts, k, row, &line_parts, &text_system, font_size, y, char_width) {
+                        let inline = if next.kind_is_last() { inline } else { None };
+                        rows.push(PaintRow { inline, ..next });
+                    }
+                    continue;
+                }
                 rows.push(PaintRow {
                     y,
-                    kind: RowKind::Line { row, line: shaped, col_to_byte: Arc::new(col_to_byte), char_start: Arc::new(char_start) },
+                    kind: RowKind::Line { row, line: shaped, col_to_byte: Arc::new(col_to_byte), char_start: Arc::new(char_start), seg: 0..seg_end, base: 0, last: starts.len() == 1, indent: px(0.) },
                     row: Some(row),
                     inline,
                     fold: e.fold_range_at(row).map(|_| e.folded.contains(&row)),
+                    cont: false,
                 });
             }
 
@@ -2674,15 +2820,16 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 // Find-bar matches (under the selection, which covers the current one).
                 for (m, current) in &state.find {
                     for (ri, r) in state.rows.iter().enumerate() {
-                        let RowKind::Line { line, col_to_byte, .. } = &r.kind else { continue };
+                        let RowKind::Line { seg, last, .. } = &r.kind else { continue };
                         let Some((line_start, line_len)) = row_spans[ri] else { continue };
                         if m.end <= line_start || m.start > line_start + line_len {
                             continue;
                         }
-                        let sc = m.start.saturating_sub(line_start).min(line_len);
-                        let ec = m.end.saturating_sub(line_start).min(line_len);
-                        let x0 = line.x_for_index(col_to_byte[sc.min(col_to_byte.len() - 1)]);
-                        let x1 = line.x_for_index(col_to_byte[ec.min(col_to_byte.len() - 1)]);
+                        let row_end = if *last { line_len } else { seg.end };
+                        let sc = m.start.saturating_sub(line_start).min(line_len).clamp(seg.start, row_end);
+                        let ec = m.end.saturating_sub(line_start).min(line_len).clamp(seg.start, row_end);
+                        let (Some(x0), Some(x1)) = (r.kind.x_of(sc).or(r.kind.x_of(seg.start)), r.kind.x_of(ec).or_else(|| r.kind.x_of(ec.saturating_sub(1)))) else { continue };
+                        let x1 = if ec == seg.end && !*last { line_x_end(&r.kind) } else { x1 };
                         if x1 > x0 {
                             let b = Bounds::from_corners(point(state.text_x + x0, r.y + px(1.)), point(state.text_x + x1, r.y + lh - px(1.)));
                             let mut quad = fill(b, color_a(c::YELLOW, if *current { 0.40 } else { 0.18 })).corner_radii(px(3.));
@@ -2699,18 +2846,24 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                         continue;
                     }
                     for (ri, r) in state.rows.iter().enumerate() {
-                        let RowKind::Line { line, col_to_byte, .. } = &r.kind else { continue };
+                        let RowKind::Line { seg, last, .. } = &r.kind else { continue };
                         let Some((line_start, line_len)) = row_spans[ri] else { continue };
                         let s = selection.start.max(line_start);
                         let en = selection.end.min(line_start + line_len + 1);
                         if s >= en && !(selection.start <= line_start && selection.end > line_start + line_len) {
                             continue;
                         }
+                        // This row's part of the selection (a wrapped line has several rows).
+                        let row_end = if *last { line_len } else { seg.end };
                         let sc = s.saturating_sub(line_start).min(line_len);
                         let ec = en.saturating_sub(line_start).min(line_len);
-                        let x0 = line.x_for_index(col_to_byte[sc.min(col_to_byte.len() - 1)]);
-                        let mut x1 = line.x_for_index(col_to_byte[ec.min(col_to_byte.len() - 1)]);
-                        if selection.end > line_start + line_len {
+                        if ec < seg.start || sc > row_end || (sc == row_end && !*last) {
+                            continue;
+                        }
+                        let (sc, ec) = (sc.clamp(seg.start, row_end), ec.clamp(seg.start, row_end));
+                        let Some(x0) = r.kind.x_of(sc).or_else(|| r.kind.x_of(seg.start)) else { continue };
+                        let mut x1 = if ec == seg.end && !*last { line_x_end(&r.kind) } else { r.kind.x_of(ec).unwrap_or(x0) };
+                        if selection.end > line_start + line_len && *last {
                             x1 += state.char_width * 0.6;
                         }
                         if x1 > x0 {
@@ -2724,9 +2877,9 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 // Text + lenses.
                 for r in &state.rows {
                     match &r.kind {
-                        RowKind::Line { line, .. } => {
-                            let _ = line.paint(point(state.text_x, r.y), lh, window, cx);
-                            let mut after = state.text_x + line.width + state.char_width * 3.;
+                        RowKind::Line { line, indent, .. } => {
+                            let _ = line.paint(point(state.text_x + *indent, r.y), lh, window, cx);
+                            let mut after = state.text_x + *indent + line.width + state.char_width * 3.;
                             if r.fold == Some(true) {
                                 // `⋯` marker for the hidden lines (click to unfold).
                                 let x = state.text_x + line.width + state.char_width;
@@ -2759,10 +2912,11 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 if state.focused && state.show_cursor {
                     for (crow, ccol) in state.cursor.into_iter().chain(state.extra_cursors.iter().copied()) {
                         for r in &state.rows {
-                            if let RowKind::Line { row, line, col_to_byte, .. } = &r.kind {
+                            if let RowKind::Line { row, .. } = &r.kind {
                                 if *row == crow {
-                                    let x = line.x_for_index(col_to_byte[ccol.min(col_to_byte.len() - 1)]);
-                                    window.paint_quad(fill(Bounds::new(point(state.text_x + x - px(0.5), r.y + px(2.)), size(px(2.), lh - px(4.))), color(c::CURSOR)));
+                                    if let Some(x) = r.kind.x_of(ccol) {
+                                        window.paint_quad(fill(Bounds::new(point(state.text_x + x - px(0.5), r.y + px(2.)), size(px(2.), lh - px(4.))), color(c::CURSOR)));
+                                    }
                                 }
                             }
                         }
@@ -2774,6 +2928,17 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             let num_size = px(theme::code_size() - 1.0);
             for r in &state.rows {
                 let Some(row) = r.row else { continue };
+                if r.cont {
+                    // A wrapped line's later rows: only its git change marker.
+                    for h in state.hunks.iter() {
+                        if matches!(h.kind, LineChange::Added | LineChange::Modified) && h.new.contains(&(row as u32)) {
+                            let marker_x = bounds.left() + state.gutter_width - px(12. + FOLD_W);
+                            let col = if h.kind == LineChange::Added { color(c::GIT_ADDED) } else { color(c::GIT_MODIFIED) };
+                            window.paint_quad(fill(Bounds::new(point(marker_x, r.y), size(px(3.), lh)), col).corner_radii(px(1.5)));
+                        }
+                    }
+                    continue;
+                }
                 // Gutter markers share one 12 px slot left of the line numbers:
                 // ● breakpoint, ● with "?" conditional, ◆ logpoint, ➜ execution point.
                 // Stopped on a breakpoint line: the marker stays and gets a white arrow inside.
@@ -2936,9 +3101,7 @@ impl Editor {
         let layout = self.layout.as_ref()?;
         let (crow, ccol) = self.buffer.row_col(self.sel.head);
         layout.rows.iter().find_map(|r| match &r.kind {
-            RowKind::Line { row, line, col_to_byte, .. } if *row == crow => {
-                Some(point(layout.text_x + line.x_for_index(col_to_byte[ccol.min(col_to_byte.len() - 1)]), r.y + layout.line_height))
-            }
+            RowKind::Line { row, .. } if *row == crow => r.kind.x_of(ccol).map(|x| point(layout.text_x + x, r.y + layout.line_height)),
             _ => None,
         })
     }
@@ -3196,6 +3359,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::unselect_occurrence))
             .on_action(cx.listener(Self::select_all_occurrences))
             .on_action(cx.listener(Self::toggle_blame_action))
+            .on_action(cx.listener(Self::toggle_soft_wrap))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -3337,10 +3501,7 @@ impl EntityInputHandler for Editor {
         let start = rope.utf16_cu_to_char(range_utf16.start.min(rope.len_utf16_cu()));
         let (row, col) = self.buffer.row_col(start);
         layout.rows.iter().find_map(|r| match &r.kind {
-            RowKind::Line { row: rr, line, col_to_byte, .. } if *rr == row => {
-                let x = layout.text_x + line.x_for_index(col_to_byte[col.min(col_to_byte.len() - 1)]);
-                Some(Bounds::new(point(x, r.y), size(layout.char_width, layout.line_height)))
-            }
+            RowKind::Line { row: rr, .. } if *rr == row => r.kind.x_of(col).map(|x| Bounds::new(point(layout.text_x + x, r.y), size(layout.char_width, layout.line_height))),
             _ => None,
         })
     }

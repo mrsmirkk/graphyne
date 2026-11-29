@@ -711,6 +711,16 @@ impl Render for SettingsPage {
         let editor = card()
             .child(row(true, "Usage hints", "“N usages” above functions and types.", toggle("settings-usages", s.usage_hints, |s, v| s.usage_hints = v)))
             .child(row(false, "Inlay hints", "Types and parameter names from the language server.", toggle("settings-inlays", s.inlay_hints, |s, v| s.inlay_hints = v)))
+            .child(choice_row(
+                false,
+                "Soft wrap",
+                "Long lines go on in the rows below instead of off to the right. Alt+Z turns it on or off for one file.",
+                [("off", "Off"), ("text", "Markdown and text files"), ("all", "All files")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ix, (id, label))| chip(("settings-wrap", ix), label, s.soft_wrap == id).on_click(move |_, _, cx| app_settings::update(cx, |s| s.soft_wrap = id.into())).into_any_element())
+                    .collect(),
+            ))
             .child(row(false, "Autosave", "Save files shortly after you stop typing. Ctrl+S always saves.", toggle("settings-autosave", s.autosave, |s, v| s.autosave = v)))
             .child(row(
                 false,

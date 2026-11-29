@@ -75,6 +75,8 @@ enum Splitter {
     Left,
     Right,
     Bottom,
+    /// Between the two halves of a split editor.
+    Center,
 }
 
 /// The project's Python environment (`.venv` with debugpy) for Run and Debug.
@@ -131,7 +133,12 @@ pub struct Workspace {
     find: Entity<FindPanel>,
     git: Entity<GitPanel>,
     history: Entity<HistoryPanel>,
-    pane: Entity<EditorPane>,
+    /// The editor halves: [left, right]. The right one shows only while it has tabs.
+    panes: [Entity<EditorPane>; 2],
+    /// The right half has the focus (only while it shows).
+    right_active: bool,
+    /// The left half's share of the width when split.
+    split_ratio: f32,
     terminal: Entity<TerminalPanel>,
     lsp_store: Entity<crate::lsp_store::LspStore>,
     debugger: Entity<crate::debugger::Debugger>,
@@ -224,17 +231,25 @@ impl Workspace {
         let history = cx.new(|cx| HistoryPanel::new(root.clone(), cx));
         let lsp_store = cx.new(|_| crate::lsp_store::LspStore::new(root.clone()));
         let pane = cx.new(|cx| EditorPane::new(root.clone(), lsp_store.clone(), cx));
+        // The right half of a split: always there, shown while it has tabs.
+        let pane2 = cx.new(|cx| EditorPane::new(root.clone(), lsp_store.clone(), cx));
         let debugger = cx.new(|_| crate::debugger::Debugger::new(root.clone()));
         let debug_panel = cx.new(|cx| crate::debug_panel::DebugPanel::new(debugger.clone(), cx));
-        pane.update(cx, |p, _| p.debugger = Some(debugger.clone()));
-        git.update(cx, |g, _| g.pane = Some(pane.downgrade()));
+        for p in [&pane, &pane2] {
+            p.update(cx, |p, _| p.debugger = Some(debugger.clone()));
+        }
+        git.update(cx, |g, _| g.panes = vec![pane.downgrade(), pane2.downgrade()]);
         // Line-level staging: diff views tick blocks, the Git tab commits them.
         let hunk_excluded = crate::diff_view::HunkSelection::default();
         git.update(cx, |g, _| g.hunk_excluded = hunk_excluded.clone());
-        pane.update(cx, |p, _| p.hunk_excluded = hunk_excluded);
+        for p in [&pane, &pane2] {
+            p.update(cx, |p, _| p.hunk_excluded = hunk_excluded.clone());
+        }
         let db_store = cx.new(|_| DbStore::new(root.clone()));
         let db_panel = cx.new(|cx| DatabasePanel::new(db_store.clone(), cx));
-        pane.update(cx, |p, _| p.db = Some(db_store.clone()));
+        for p in [&pane, &pane2] {
+            p.update(cx, |p, _| p.db = Some(db_store.clone()));
+        }
         debugger.update(cx, |d, cx| d.load(cx));
         let terminal = cx.new(|cx| TerminalPanel::new(root.clone(), cx));
 
@@ -242,17 +257,19 @@ impl Workspace {
         subs.push(cx.subscribe_in(&db_panel, window, |this, _, ev, window, cx| match ev {
             DbPanelEvent::OpenTable(db, schema, table) => {
                 let (db, schema, table) = (db.clone(), schema.clone(), table.clone());
-                this.pane.update(cx, |p, cx| p.open_db_table(db, schema, table, window, cx));
+                this.pane().update(cx, |p, cx| p.open_db_table(db, schema, table, window, cx));
             }
             DbPanelEvent::NewServer(mysql) => this.open_connection_form(None, if *mysql { Engine::Mysql } else { Engine::Postgres }, window, cx),
             DbPanelEvent::EditConnection(id) => this.open_connection_form(Some(id.clone()), Engine::Postgres, window, cx),
             DbPanelEvent::Removed(id) => {
                 let id = id.clone();
-                this.pane.update(cx, |p, cx| p.close_db_tabs(&id, window, cx));
+                for p in this.panes.clone() {
+                    p.update(cx, |p, cx| p.close_db_tabs(&id, window, cx));
+                }
             }
             DbPanelEvent::OpenConsole(db, sql) => {
                 let (db, sql) = (db.clone(), sql.clone());
-                this.pane.update(cx, |p, cx| p.open_db_console(db, sql, window, cx));
+                this.pane().update(cx, |p, cx| p.open_db_console(db, sql, window, cx));
             }
             DbPanelEvent::Notify(text, error) => {
                 this.notify_user(text.clone(), *error, cx);
@@ -268,17 +285,21 @@ impl Workspace {
             FileTreeEvent::PreviewFile(path) => {
                 if path.exists() {
                     let path = path.clone();
-                    this.pane.update(cx, |p, cx| p.open_with_focus(path, None, false, window, cx));
+                    this.pane().update(cx, |p, cx| p.open_with_focus(path, None, false, window, cx));
                 }
             }
             FileTreeEvent::Renamed(from, to) => {
                 let (from, to) = (from.clone(), to.clone());
-                this.pane.update(cx, |p, cx| p.paths_moved(&from, &to, cx));
+                for p in this.panes.clone() {
+                    p.update(cx, |p, cx| p.paths_moved(&from, &to, cx));
+                }
                 this.git.update(cx, |g, cx| g.refresh(cx));
             }
             FileTreeEvent::Deleted(path) => {
                 let path = path.clone();
-                this.pane.update(cx, |p, cx| p.paths_deleted(&path, window, cx));
+                for p in this.panes.clone() {
+                    p.update(cx, |p, cx| p.paths_deleted(&path, window, cx));
+                }
                 this.git.update(cx, |g, cx| g.refresh(cx));
             }
             FileTreeEvent::Error(text) => {
@@ -291,7 +312,7 @@ impl Workspace {
             PanelEvent::OpenFileAt(path, line, col) => this.open_file(path.clone(), Some((*line, *col)), window, cx),
             PanelEvent::OpenDiff(path) => {
                 let path = path.clone();
-                this.pane.update(cx, |p, cx| p.open_diff(path, window, cx));
+                this.pane().update(cx, |p, cx| p.open_diff(path, window, cx));
             }
             PanelEvent::OpenMerge(path) => this.open_merge(path.clone(), window, cx),
             PanelEvent::GitChanged(map, branch) => {
@@ -305,8 +326,7 @@ impl Workspace {
                 this.was_merging = merging;
                 let map = map.clone();
                 this.file_tree.update(cx, |t, cx| t.set_git_status(map, cx));
-                let editors: Vec<_> = this.pane.read(cx).editors().cloned().collect();
-                for e in editors {
+                for e in this.editors(cx) {
                     e.update(cx, |e, cx| e.git_changed(cx));
                 }
                 cx.notify();
@@ -325,12 +345,13 @@ impl Workspace {
         subs.push(cx.subscribe_in(&git, window, move |this, _, ev, window, cx| panel_handler(this, ev, window, cx)));
         // The title bar shows the branch's push / pull counts and the running Git command.
         subs.push(cx.observe(&git, |_, _, cx| cx.notify()));
-        subs.push(cx.subscribe_in(&pane, window, |this, _, ev, window, cx| match ev {
+        let pane_handler = |this: &mut Self, ev: &PaneEvent, window: &mut Window, cx: &mut Context<Self>| match ev {
             PaneEvent::Saved => {
                 this.git.update(cx, |g, cx| g.refresh(cx));
                 cx.notify();
             }
             PaneEvent::Changed => {
+                this.split_changed(window, cx);
                 this.note_recent(cx);
                 this.probe_active_toolchain(cx);
                 this.git.update(cx, |_, cx| cx.notify());
@@ -341,6 +362,20 @@ impl Workspace {
             PaneEvent::ApplyEdits(files) => this.apply_file_edits(files.clone(), cx),
             PaneEvent::Notify(msg) => this.notify_user(msg.clone(), false, cx),
             PaneEvent::PipInstall(package) => this.pip_install(package.clone(), window, cx),
+        };
+        subs.push(cx.subscribe_in(&pane, window, move |this, _, ev, window, cx| pane_handler(this, ev, window, cx)));
+        subs.push(cx.subscribe_in(&pane2, window, move |this, _, ev, window, cx| pane_handler(this, ev, window, cx)));
+        subs.push(cx.on_focus_in(&pane.read(cx).root_focus(), window, |this, _, cx| {
+            if this.right_active {
+                this.right_active = false;
+                cx.notify();
+            }
+        }));
+        subs.push(cx.on_focus_in(&pane2.read(cx).root_focus(), window, |this, _, cx| {
+            if !this.right_active {
+                this.right_active = true;
+                cx.notify();
+            }
         }));
         subs.push(cx.subscribe(&lsp_store, |this, _, ev, cx| match ev {
             crate::lsp_store::LspStoreEvent::Notify(msg, err) => this.notify_user(msg.clone(), *err, cx),
@@ -396,7 +431,7 @@ impl Workspace {
                 crate::lua_bridge::set_active(cx.entity().downgrade(), window.window_handle(), cx);
                 this.refresh_project(cx);
             } else {
-                let tasks = this.pane.update(cx, |p, cx| p.save_all(cx));
+                let tasks = this.save_all_panes(cx);
                 for t in tasks {
                     t.detach();
                 }
@@ -422,7 +457,9 @@ impl Workspace {
             find,
             git,
             history,
-            pane,
+            panes: [pane, pane2],
+            right_active: false,
+            split_ratio: 0.5,
             terminal,
             lsp_store,
             debugger,
@@ -500,7 +537,46 @@ impl Workspace {
 
     /// Open editors (for settings that change how they look).
     pub fn editors(&self, cx: &App) -> Vec<Entity<crate::editor::Editor>> {
-        self.pane.read(cx).editors().cloned().collect()
+        self.panes.iter().flat_map(|p| p.read(cx).editors().cloned().collect::<Vec<_>>()).collect()
+    }
+
+    /// The editor half with the focus (the only one when not split).
+    fn pane(&self) -> &Entity<EditorPane> {
+        &self.panes[usize::from(self.right_active)]
+    }
+
+    fn is_split(&self, cx: &App) -> bool {
+        self.panes[1].read(cx).len() > 0
+    }
+
+    /// Every editor's unsaved text to disk, in both halves.
+    fn save_all_panes(&self, cx: &mut Context<Self>) -> Vec<gpui::Task<()>> {
+        self.panes.clone().into_iter().flat_map(|p| p.update(cx, |p, cx| p.save_all(cx))).collect()
+    }
+
+    /// A half's tabs changed: the split closes when its right half has no tabs left.
+    fn split_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.right_active && !self.is_split(cx) {
+            self.right_active = false;
+            self.panes[0].read(cx).focus_active(window, cx);
+        }
+        let split = self.is_split(cx);
+        for (i, p) in self.panes.clone().into_iter().enumerate() {
+            p.update(cx, |p, _| p.side = if split { Some(i == 1) } else { None });
+        }
+        cx.notify();
+    }
+
+    /// Ctrl+\: the active tab moves to the other half (splitting the editor, or closing the
+    /// split when the right half's last tab goes back).
+    fn split_move(&mut self, _: &SplitMove, window: &mut Window, cx: &mut Context<Self>) {
+        let from = usize::from(self.right_active);
+        let to = 1 - from;
+        let ix = self.panes[from].read(cx).active_index();
+        let Some(item) = self.panes[from].update(cx, |p, cx| p.take_item(ix, cx)) else { return };
+        self.right_active = to == 1;
+        self.panes[to].update(cx, |p, cx| p.insert_item(item, None, window, cx));
+        self.split_changed(window, cx);
     }
 
     pub fn root(&self) -> &std::path::Path {
@@ -531,12 +607,15 @@ impl Workspace {
         self.bottom_height = px(s.bottom_height.clamp(80., 1400.));
         self.file_tree.update(cx, |t, cx| t.restore_expanded(s.expanded, cx));
         self.db_panel.update(cx, |p, cx| p.restore_expanded(s.db_expanded, cx));
-        self.pane.update(cx, |p, cx| p.restore(s.tabs, s.active_tab, window, cx));
+        self.panes[0].update(cx, |p, cx| p.restore(s.tabs, s.active_tab, window, cx));
+        self.panes[1].update(cx, |p, cx| p.restore(s.split_tabs, s.split_active, window, cx));
+        self.split_ratio = s.split_ratio.clamp(0.2, 0.8);
     }
 
     /// Everything worth restoring next time: tabs with cursors, panels, window placement.
     pub fn project_state(&self, window: &Window, cx: &App) -> ProjectState {
-        let (tabs, active_tab) = self.pane.read(cx).tab_states(cx);
+        let (tabs, active_tab) = self.panes[0].read(cx).tab_states(cx);
+        let (split_tabs, split_active) = self.panes[1].read(cx).tab_states(cx);
         let (bounds, maximized) = match window.window_bounds() {
             WindowBounds::Windowed(b) => (b, false),
             WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
@@ -571,6 +650,9 @@ impl Workspace {
             bottom_height: f32::from(self.bottom_height),
             tabs,
             active_tab,
+            split_tabs,
+            split_active,
+            split_ratio: self.split_ratio,
             expanded: self.file_tree.read(cx).expanded_dirs(),
             db_expanded: self.db_panel.read(cx).expanded_keys(cx),
             python: graphyne_core::python_env::chosen(&self.root),
@@ -592,7 +674,7 @@ impl Workspace {
     /// File › Close Project: save, close this window, and show the Welcome screen when no
     /// other project is open. A closed project is not reopened on the next launch.
     fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tasks = self.pane.update(cx, |p, cx| p.save_all(cx));
+        let tasks = self.save_all_panes(cx);
         let state = self.project_state(window, cx);
         self.lsp_store.read(cx).shutdown_all();
         if let Some(detached) = self.detached.take() {
@@ -735,7 +817,7 @@ impl Workspace {
             server.reload();
         }
         // Open diffs follow saves, external edits and commits (HEAD moves).
-        let diffs: Vec<_> = self.pane.read(cx).diff_views().cloned().collect();
+        let diffs: Vec<_> = self.panes.iter().flat_map(|p| p.read(cx).diff_views().cloned().collect::<Vec<_>>()).collect();
         for d in diffs {
             if git_only || files.contains(&d.read(cx).path) {
                 d.update(cx, |d, cx| d.refresh(cx));
@@ -775,7 +857,7 @@ impl Workspace {
             if list_changed {
                 self.index_files(cx);
             }
-            let editors: Vec<_> = self.pane.read(cx).editors().cloned().collect();
+            let editors: Vec<_> = self.pane().read(cx).editors().cloned().collect();
             for e in editors {
                 let changed = e.read(cx).path.as_ref().is_some_and(|p| files.contains(p));
                 if changed {
@@ -811,7 +893,7 @@ impl Workspace {
     /// Apply language-server edits: open documents in place, others on disk (background).
     fn apply_file_edits(&mut self, files: Vec<graphyne_lsp::model::FileEdits>, cx: &mut Context<Self>) {
         for file in files {
-            if let Some(editor) = self.pane.read(cx).editor_for(&file.path, cx) {
+            if let Some(editor) = self.panes.iter().find_map(|p| p.read(cx).editor_for(&file.path, cx)) {
                 editor.update(cx, |e, cx| e.apply_lsp_text_edits(&file.edits, cx));
                 continue;
             }
@@ -851,7 +933,7 @@ impl Workspace {
     }
 
     fn probe_active_toolchain(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.pane.read(cx).active_editor() else { return };
+        let Some(editor) = self.pane().read(cx).active_editor() else { return };
         let lang = editor.read(cx).language;
         if lang == LanguageId::Python && !self.python_label_asked {
             self.refresh_python_label(cx);
@@ -1618,7 +1700,7 @@ impl Workspace {
     fn smart_mode(&self, cx: &App) -> (gpui::Hsla, String) {
         use crate::lsp_store::ServerStatus as S;
         let files_indexed = self.files.len();
-        let active_lang = self.pane.read(cx).active_editor().map(|e| e.read(cx).language);
+        let active_lang = self.pane().read(cx).active_editor().map(|e| e.read(cx).language);
         match active_lang.map(|l| self.lsp_store.read(cx).status_for(l)) {
             Some(S::Ready { server }) => (color(c::ACCENT), format!("Smart Mode: {server} is ready ({files_indexed} files indexed)")),
             Some(S::Indexing { server, message }) => (color(c::YELLOW), format!("Smart Mode: {server} - {message}")),
@@ -1873,7 +1955,12 @@ impl Workspace {
             return self.open_database_file(path, cx);
         }
         self.file_tree.update(cx, |t, cx| t.reveal(&path, cx));
-        self.pane.update(cx, |p, cx| p.open(path, at, window, cx));
+        // One tab per file: a file open in the other half is shown there.
+        let other = 1 - usize::from(self.right_active);
+        if self.is_split(cx) && self.panes[other].read(cx).index_of(&path, cx).is_some() {
+            self.right_active = other == 1;
+        }
+        self.pane().update(cx, |p, cx| p.open(path, at, window, cx));
     }
 
     /// An SQLite file opened from the tree or a dialog: it goes to the Database panel (added
@@ -1929,7 +2016,7 @@ impl Workspace {
             self.terminal.update(cx, |t, cx| t.ensure_terminal(cx));
             self.terminal.read(cx).focus_active(window, cx);
         } else {
-            self.pane.read(cx).focus_active(window, cx);
+            self.pane().read(cx).focus_active(window, cx);
         }
         cx.notify();
     }
@@ -1942,7 +2029,7 @@ impl Workspace {
         cx.notify();
     }
     fn focus_editor(&mut self, _: &FocusEditor, window: &mut Window, cx: &mut Context<Self>) {
-        self.pane.read(cx).focus_active(window, cx);
+        self.pane().read(cx).focus_active(window, cx);
     }
     fn new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
         if self.detached.is_none() {
@@ -1955,16 +2042,16 @@ impl Workspace {
         cx.notify();
     }
     fn close_tab(&mut self, _: &CloseActiveTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.pane.update(cx, |p, cx| p.close_active(window, cx));
+        self.pane().update(cx, |p, cx| p.close_active(window, cx));
     }
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.pane.update(cx, |p, cx| p.activate_delta(1, window, cx));
+        self.pane().update(cx, |p, cx| p.activate_delta(1, window, cx));
     }
     fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.pane.update(cx, |p, cx| p.activate_delta(-1, window, cx));
+        self.pane().update(cx, |p, cx| p.activate_delta(-1, window, cx));
     }
     fn save_all(&mut self, _: &SaveAll, _: &mut Window, cx: &mut Context<Self>) {
-        for t in self.pane.update(cx, |p, cx| p.save_all(cx)) {
+        for t in self.save_all_panes(cx) {
             t.detach();
         }
     }
@@ -1987,7 +2074,7 @@ impl Workspace {
         self.menu = None;
         cx.notify();
         // Start where the user works: the active file's folder, else the project.
-        let directory = self.pane.read(cx).active_editor().and_then(|e| e.read(cx).path.as_deref().and_then(Path::parent).map(Path::to_path_buf)).unwrap_or_else(|| self.root.clone());
+        let directory = self.pane().read(cx).active_editor().and_then(|e| e.read(cx).path.as_deref().and_then(Path::parent).map(Path::to_path_buf)).unwrap_or_else(|| self.root.clone());
         let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Open".into()), directory: Some(directory) });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
@@ -2003,7 +2090,7 @@ impl Workspace {
     }
     fn save_file(&mut self, _: &SaveFile, _: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        if let Some(editor) = self.pane.read(cx).active_editor() {
+        if let Some(editor) = self.pane().read(cx).active_editor() {
             if let Some(task) = editor.update(cx, |e, cx| e.save(cx)) {
                 task.detach();
             }
@@ -2014,7 +2101,7 @@ impl Workspace {
     fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         cx.notify();
-        let Some(editor) = self.pane.read(cx).active_editor() else {
+        let Some(editor) = self.pane().read(cx).active_editor() else {
             self.notify_user("Save As: open a file in the editor first.", false, cx);
             return;
         };
@@ -2035,7 +2122,7 @@ impl Workspace {
             let result = task.await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => {
-                    this.pane.update(cx, |p, cx| p.close_duplicates(&editor, window, cx));
+                    this.pane().update(cx, |p, cx| p.close_duplicates(&editor, window, cx));
                     if path.starts_with(&this.root) {
                         this.file_tree.update(cx, |t, cx| {
                             t.refresh(cx);
@@ -2051,12 +2138,12 @@ impl Workspace {
     }
     fn close_all_tabs(&mut self, _: &CloseAllTabs, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        self.pane.update(cx, |p, cx| p.close_all(window, cx));
+        self.pane().update(cx, |p, cx| p.close_all(window, cx));
         cx.notify();
     }
     /// The active editor's file and caret.
     fn current_location(&self, cx: &App) -> Option<(PathBuf, usize, usize)> {
-        let editor = self.pane.read(cx).active_editor()?;
+        let editor = self.pane().read(cx).active_editor()?;
         let e = editor.read(cx);
         let (row, col) = e.caret_row_col();
         Some((e.path.clone()?, row, col))
@@ -2075,29 +2162,27 @@ impl Workspace {
     }
 
     fn note_recent(&mut self, cx: &App) {
-        let Some(path) = self.pane.read(cx).active_editor().and_then(|e| e.read(cx).path.clone()) else { return };
+        let Some(path) = self.pane().read(cx).active_editor().and_then(|e| e.read(cx).path.clone()) else { return };
         self.recent_files.retain(|p| *p != path);
         self.recent_files.insert(0, path);
         self.recent_files.truncate(50);
     }
 
     fn navigate(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.current_location(cx);
         let (from, to) = if back { (&mut self.nav_back, &mut self.nav_forward) } else { (&mut self.nav_forward, &mut self.nav_back) };
         let Some(target) = from.pop() else { return };
-        let here = {
-            let editor = self.pane.read(cx).active_editor();
-            editor.and_then(|e| {
-                let e = e.read(cx);
-                let (row, col) = e.caret_row_col();
-                Some((e.path.clone()?, row, col))
-            })
-        };
         if let Some(here) = here {
             to.push(here);
         }
         let (path, row, col) = target;
         if path.exists() {
-            self.pane.update(cx, |p, cx| p.open(path, Some((row, col)), window, cx));
+            // The place may be in the other half of a split.
+            let other = 1 - usize::from(self.right_active);
+            if self.is_split(cx) && self.panes[other].read(cx).index_of(&path, cx).is_some() {
+                self.right_active = other == 1;
+            }
+            self.pane().update(cx, |p, cx| p.open(path, Some((row, col)), window, cx));
         }
     }
 
@@ -2116,7 +2201,7 @@ impl Workspace {
                 g.confirm_delete = None;
                 cx.notify();
             });
-            self.pane.read(cx).focus_active(window, cx);
+            self.pane().read(cx).focus_active(window, cx);
             cx.notify();
             return;
         }
@@ -2145,7 +2230,7 @@ impl Workspace {
         let kind = git.merge.as_ref().map(|m| m.kind).unwrap_or(graphyne_git::merge::MergeKind::Merge);
         let Some(rel) = graphyne_git::rel_path(&root, &path) else { return };
         // Unsaved edits of the file would be written over the result later.
-        let saves = self.pane.update(cx, |p, cx| p.save_all(cx));
+        let saves = self.save_all_panes(cx);
         for s in saves {
             s.detach();
         }
@@ -2163,7 +2248,7 @@ impl Workspace {
                 }
             }
             this.merge_view = None;
-            this.pane.read(cx).focus_active(window, cx);
+            this.pane().read(cx).focus_active(window, cx);
             cx.notify();
         });
         window.focus(&view.focus_handle(cx));
@@ -2209,7 +2294,7 @@ impl Workspace {
     }
     fn quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
         self.lsp_store.read(cx).shutdown_all();
-        let tasks = self.pane.update(cx, |p, cx| p.save_all(cx));
+        let tasks = self.save_all_panes(cx);
         cx.spawn(async move |_, cx| {
             for t in tasks {
                 t.await;
@@ -2220,7 +2305,7 @@ impl Workspace {
     }
     /// Shift+F9: save everything, then start a DAP session for the active file.
     fn debug_active(&mut self, _: &DebugActive, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.pane.read(cx).active_editor().and_then(|e| e.read(cx).path.clone()) else {
+        let Some(path) = self.pane().read(cx).active_editor().and_then(|e| e.read(cx).path.clone()) else {
             self.notify_user("Open a file to debug it", true, cx);
             return;
         };
@@ -2232,7 +2317,7 @@ impl Workspace {
     }
 
     fn debug_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let saves = self.pane.update(cx, |p, cx| p.save_all(cx));
+        let saves = self.save_all_panes(cx);
         let debugger = self.debugger.clone();
         cx.spawn_in(window, async move |_, cx| {
             for s in saves {
@@ -2270,11 +2355,11 @@ impl Workspace {
 
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.take().is_some() {
-            self.pane.read(cx).focus_active(window, cx);
+            self.pane().read(cx).focus_active(window, cx);
             cx.notify();
             return;
         }
-        let symbols = self.pane.read(cx).active_editor().map(|e| e.read(cx).outline.clone()).unwrap_or_default();
+        let symbols = self.pane().read(cx).active_editor().map(|e| e.read(cx).outline.clone()).unwrap_or_default();
         let files = self.files.clone();
         let view = cx.new(|cx| SearchView::new(files, symbols, cx));
         self.open_search_view(view, window, cx);
@@ -2284,7 +2369,7 @@ impl Workspace {
         let sub = cx.subscribe_in(&view, window, |this, _, ev, window, cx| match ev {
             SearchEvent::Dismiss => {
                 this.search = None;
-                this.pane.read(cx).focus_active(window, cx);
+                this.pane().read(cx).focus_active(window, cx);
                 cx.notify();
             }
             SearchEvent::Confirm(item) => {
@@ -2295,7 +2380,7 @@ impl Workspace {
                         this.open_file(path, None, window, cx);
                     }
                     SearchItem::Symbol { row } => {
-                        if let Some(e) = this.pane.read(cx).active_editor() {
+                        if let Some(e) = this.pane().read(cx).active_editor() {
                             e.update(cx, |e, cx| e.go_to(row, 0, window, cx));
                         }
                     }
@@ -2346,8 +2431,14 @@ impl Workspace {
             IdeAction::GitPush => self.git.update(cx, |g, cx| g.run_op(GitOp::Push, cx)),
             IdeAction::GitFetch => self.git.update(cx, |g, cx| g.run_op(GitOp::Fetch, cx)),
             IdeAction::GitBranches => self.toggle_branches(window, cx),
+            IdeAction::ToggleSoftWrap => {
+                if let Some(editor) = self.pane().read(cx).active_editor() {
+                    editor.update(cx, |e, cx| e.toggle_wrap(cx));
+                }
+            }
+            IdeAction::SplitMove => self.split_move(&SplitMove, window, cx),
             IdeAction::GitBlame => {
-                if let Some(editor) = self.pane.read(cx).active_editor() {
+                if let Some(editor) = self.pane().read(cx).active_editor() {
                     editor.update(cx, |e, cx| e.toggle_blame(cx));
                 } else {
                     self.notify_user("Open a file to see who changed its lines", false, cx);
@@ -2355,8 +2446,8 @@ impl Workspace {
             }
             IdeAction::OpenFolder => crate::prompt_open_folder(cx),
             IdeAction::CloseProject => self.close_project(window, cx),
-            IdeAction::Plugins => self.pane.update(cx, |p, cx| p.open_plugins_page(window, cx)),
-            IdeAction::Settings => self.pane.update(cx, |p, cx| p.open_settings_page(window, cx)),
+            IdeAction::Plugins => self.pane().update(cx, |p, cx| p.open_plugins_page(window, cx)),
+            IdeAction::Settings => self.pane().update(cx, |p, cx| p.open_settings_page(window, cx)),
             IdeAction::PythonInterpreter => {
                 self.menu = None;
                 self.toggle_menu(Menu::Python, cx);
@@ -2370,7 +2461,7 @@ impl Workspace {
     /// Run-menu preset in its own terminal tab (detachable like any terminal). Commands that
     /// need a target are typed without Enter so the user can append host / URL / binary.
     fn run_preset(&mut self, preset: &'static graphyne_core::presets::Preset, window: &mut Window, cx: &mut Context<Self>) {
-        let saves = self.pane.update(cx, |p, cx| p.save_all(cx));
+        let saves = self.save_all_panes(cx);
         let line = if preset.needs_target { preset.command.to_string() } else { format!("{}\r", preset.command) };
         let cwd = self.root.clone();
         if self.detached.is_none() {
@@ -2394,11 +2485,11 @@ impl Workspace {
 
     fn run_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // One Run for everything: in an SQL console it runs the query.
-        if let Some(PaneItem::DbConsole(console)) = self.pane.read(cx).active_item().cloned() {
+        if let Some(PaneItem::DbConsole(console)) = self.pane().read(cx).active_item().cloned() {
             console.update(cx, |c, cx| c.run_query(window, cx));
             return;
         }
-        let Some(editor) = self.pane.read(cx).active_editor() else {
+        let Some(editor) = self.pane().read(cx).active_editor() else {
             self.notify_user("Open a file to run it", true, cx);
             return;
         };
@@ -2446,7 +2537,7 @@ impl Workspace {
     }
 
     fn launch_run(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let saves = self.pane.update(cx, |p, cx| p.save_all(cx));
+        let saves = self.save_all_panes(cx);
         let shell = ShellKind::native();
         match graphyne_core::run::plan(&path, &self.root, shell) {
             RunPlan::Pty { label, cwd, command } => {
@@ -2563,7 +2654,7 @@ impl Workspace {
         match result {
             Ok(handle) => {
                 self.detached = Some(handle);
-                self.pane.read(cx).focus_active(window, cx);
+                self.pane().read(cx).focus_active(window, cx);
             }
             Err(err) => {
                 self.terminal.update(cx, |p, _| p.detached = false);
@@ -2617,6 +2708,15 @@ impl Workspace {
                 let bottom_edge = vp.height - px(theme::STATUS_BAR_HEIGHT);
                 self.bottom_height = (bottom_edge - ev.position.y).clamp(px(80.), vp.height - px(220.));
             }
+            Splitter::Center => {
+                // The editor area lies between the side panels that are open.
+                let gap = theme::gap();
+                let left = gap + if self.left { self.left_width + gap } else { px(0.) };
+                let right = vp.width - gap - if self.right { self.right_width + gap } else { px(0.) };
+                if right > left {
+                    self.split_ratio = ((ev.position.x - left) / (right - left)).clamp(0.2, 0.8);
+                }
+            }
         }
         cx.notify();
     }
@@ -2630,6 +2730,7 @@ impl Workspace {
                 Splitter::Left => "split-left",
                 Splitter::Right => "split-right",
                 Splitter::Bottom => "split-bottom",
+                Splitter::Center => "split-center",
             })
             .flex_none()
             .when(vertical, |d| d.w(theme::gap()).h_full().cursor(CursorStyle::ResizeLeftRight))
@@ -2643,7 +2744,7 @@ impl Workspace {
     fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tint = color(c::TEXT_MUTED);
         // In an SQL console, ▷ runs the query.
-        let console_active = matches!(self.pane.read(cx).active_item(), Some(PaneItem::DbConsole(_)));
+        let console_active = matches!(self.pane().read(cx).active_item(), Some(PaneItem::DbConsole(_)));
         let left_cluster = div()
             .flex()
             .flex_1()
@@ -2714,7 +2815,7 @@ impl Workspace {
                 )
             });
 
-        let active_lang = self.pane.read(cx).active_editor().map(|e| e.read(cx).language);
+        let active_lang = self.pane().read(cx).active_editor().map(|e| e.read(cx).language);
         let lsp_status = active_lang.map(|l| self.lsp_store.read(cx).status_for(l));
         // Clicking the bolt installs a missing server Graphyne knows how to install.
         let installable = matches!(&lsp_status, Some(crate::lsp_store::ServerStatus::Missing { offer: Some(o), .. }) if o.blocked.is_none());
@@ -2851,7 +2952,7 @@ impl Workspace {
 
     fn render_right(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tab = self.right_tab;
-        let editor = self.pane.read(cx).active_editor();
+        let editor = self.pane().read(cx).active_editor();
         let mut header = island_header();
         for (t, label) in [(RightTab::Structure, "Structure"), (RightTab::Secrets, "Secrets Guard"), (RightTab::Database, "Database")] {
             header = header.child(header_tab(SharedString::from(format!("right-{label}")), label, t == tab, false).on_click(cx.listener(move |this, _, _, cx| {
@@ -2964,7 +3065,7 @@ impl Workspace {
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut crumbs: Vec<SharedString> = vec![self.project_name.clone()];
         let mut right: Vec<AnyElement> = Vec::new();
-        let item = self.pane.read(cx).active_item().cloned();
+        let item = self.pane().read(cx).active_item().cloned();
         match item {
             Some(PaneItem::Editor(editor)) => {
                 let e = editor.read(cx);
@@ -3146,7 +3247,7 @@ impl Workspace {
     /// Snapshot of the project and active editor for a Lua callback.
     fn lua_context(&self, cx: &App) -> graphyne_lua::EditorContext {
         let mut ctx = graphyne_lua::EditorContext { project_root: self.root.to_string_lossy().to_string(), ..Default::default() };
-        if let Some(editor) = self.pane.read(cx).active_editor() {
+        if let Some(editor) = self.pane().read(cx).active_editor() {
             editor.read(cx).lua_context(&mut ctx);
         }
         ctx
@@ -3159,7 +3260,7 @@ impl Workspace {
     }
 
     pub fn redetect_languages(&mut self, cx: &mut Context<Self>) {
-        let editors: Vec<_> = self.pane.read(cx).editors().cloned().collect();
+        let editors: Vec<_> = self.pane().read(cx).editors().cloned().collect();
         for e in editors {
             e.update(cx, |e, cx| e.redetect_language(cx));
         }
@@ -3180,7 +3281,7 @@ impl Workspace {
     }
 
     pub fn apply_lua_edit(&mut self, edit: graphyne_lua::BufferEdit, cx: &mut Context<Self>) {
-        match self.pane.read(cx).active_editor() {
+        match self.pane().read(cx).active_editor() {
             Some(editor) => editor.update(cx, |e, cx| e.lua_edit(edit, cx)),
             None => self.notify_user("Lua: no file is open to edit", true, cx),
         }
@@ -3334,7 +3435,7 @@ impl Workspace {
             }));
         Some(match menu {
             Menu::File => {
-                let has_editor = self.pane.read(cx).active_editor().is_some();
+                let has_editor = self.pane().read(cx).active_editor().is_some();
                 let separator = || div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(color(c::BORDER));
                 // Disabled entries stay visible (dimmed), so the menu doesn't change shape.
                 let action = |id: &'static str, label: &'static str, shortcut: Option<&'static str>, enabled: bool, act: Box<dyn gpui::Action>| {
@@ -3423,7 +3524,7 @@ impl Workspace {
                     .left(px(theme::GAP + 8.))
                     .child(item("menu-plugins-page", "Plugins…".into(), Some("installed extensions, permissions, theme".into()), None).on_click(cx.listener(|this, _, window, cx| {
                         this.menu = None;
-                        this.pane.update(cx, |p, cx| p.open_plugins_page(window, cx));
+                        this.pane().update(cx, |p, cx| p.open_plugins_page(window, cx));
                         cx.notify();
                     })))
                     .child(item("menu-init", "Open init.lua".into(), Some("~/.config/graphyne/init.lua — reloads on save".into()), None).on_click(cx.listener(|this, _, window, cx| {
@@ -3470,14 +3571,14 @@ impl Workspace {
                 .right(px(130.))
                 .child(item("menu-settings", "Settings…".into(), None, Some("Ctrl+,")).on_click(cx.listener(|this, _, window, cx| {
                     this.menu = None;
-                    this.pane.update(cx, |p, cx| p.open_settings_page(window, cx));
+                    this.pane().update(cx, |p, cx| p.open_settings_page(window, cx));
                     cx.notify();
                 })))
                 .child(open_folder)
                 .child(close_project)
                 .child(item("menu-plugins", "Plugins".into(), None, None).on_click(cx.listener(|this, _, window, cx| {
                     this.menu = None;
-                    this.pane.update(cx, |p, cx| p.open_plugins_page(window, cx));
+                    this.pane().update(cx, |p, cx| p.open_plugins_page(window, cx));
                     cx.notify();
                 })))
                 .child(item("menu-actions", "All Actions…".into(), None, Some("Ctrl+Shift+O")).on_click(cx.listener(|this, _, window, cx| {
@@ -3617,7 +3718,18 @@ impl Render for Workspace {
             .flex_1()
             .min_w(px(0.))
             .h_full()
-            .child(div().flex_1().min_h(px(0.)).child(self.pane.clone()))
+            .child(if self.is_split(cx) {
+                div()
+                    .id("editor-split")
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(div().h_full().min_w(px(0.)).w(gpui::relative(self.split_ratio)).child(self.panes[0].clone()))
+                    .child(self.splitter(Splitter::Center, cx))
+                    .child(div().h_full().flex_1().min_w(px(0.)).child(self.panes[1].clone()))
+            } else {
+                div().id("editor-single").flex_1().min_h(px(0.)).child(self.panes[0].clone())
+            })
             .when(show_bottom, |d| {
                 let body: AnyElement = if debug_view { self.debug_panel.clone().into_any_element() } else { self.terminal.clone().into_any_element() };
                 d.child(self.splitter(Splitter::Bottom, cx)).child(div().flex_none().h(self.bottom_height).child(body))
@@ -3643,7 +3755,7 @@ impl Render for Workspace {
                 .bg(gpui::hsla(0., 0., 0., 0.38))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                     this.search = None;
-                    this.pane.read(cx).focus_active(window, cx);
+                    this.pane().read(cx).focus_active(window, cx);
                     cx.notify();
                 }))
                 .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(view.clone()))
@@ -3664,7 +3776,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_left))
             .on_action(cx.listener(Self::toggle_right))
             .on_action(cx.listener(Self::toggle_bottom))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.pane.update(cx, |p, cx| p.open_settings_page(window, cx))))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.pane().update(cx, |p, cx| p.open_settings_page(window, cx))))
             .on_action(cx.listener(Self::focus_terminal))
             .on_action(cx.listener(Self::focus_editor))
             .on_action(cx.listener(Self::new_terminal))
@@ -3683,6 +3795,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::navigate_back))
             .on_action(cx.listener(Self::navigate_forward))
             .on_action(cx.listener(Self::git_pull))
+            .on_action(cx.listener(Self::split_move))
             .on_action(cx.listener(Self::git_push))
             .on_action(cx.listener(Self::git_fetch))
             .on_action(cx.listener(Self::git_branches))

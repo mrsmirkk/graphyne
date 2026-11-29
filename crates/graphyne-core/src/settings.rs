@@ -33,6 +33,9 @@ pub struct Settings {
     /// Type and parameter-name hints from the language server.
     #[serde(rename = "editor.inlay_hints")]
     pub inlay_hints: bool,
+    /// Long lines go on in the rows below: "off", "text" (Markdown and text files) or "all".
+    #[serde(rename = "editor.soft_wrap")]
+    pub soft_wrap: String,
     #[serde(rename = "editor.autosave")]
     pub autosave: bool,
     #[serde(rename = "editor.autosave_delay_ms")]
@@ -71,6 +74,7 @@ impl Default for Settings {
             editor_font_size: 13.5,
             usage_hints: true,
             inlay_hints: true,
+            soft_wrap: "text".into(),
             autosave: true,
             autosave_delay_ms: 500,
             terminal_font: DEFAULT_CODE_FONT.into(),
@@ -100,6 +104,9 @@ impl Settings {
         self.theme = if self.theme.trim() == "Fleet Dark" { DEFAULT_THEME.to_string() } else { font(self.theme, DEFAULT_THEME) };
         if self.shell.trim().is_empty() {
             self.shell = "auto".into();
+        }
+        if !["off", "text", "all"].contains(&self.soft_wrap.as_str()) {
+            self.soft_wrap = "text".into();
         }
         self
     }

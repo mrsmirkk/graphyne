@@ -693,8 +693,8 @@ impl Editor {
             return None;
         }
         let r = layout.rows.iter().find(|r| position.y >= r.y && position.y < r.y + layout.line_height)?;
-        let RowKind::Line { row, line, char_start, .. } = &r.kind else { return None };
-        let byte = line.index_for_x(position.x - layout.text_x)?;
+        let RowKind::Line { row, line, char_start, base, indent, .. } = &r.kind else { return None };
+        let byte = line.index_for_x(position.x - layout.text_x - *indent)? + base;
         let col = char_start.partition_point(|b| *b <= byte).saturating_sub(1);
         if col >= self.buffer.line_len(*row) {
             return None;

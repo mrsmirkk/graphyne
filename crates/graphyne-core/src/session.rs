@@ -77,6 +77,9 @@ pub struct TabState {
     /// The table's schema, when not the default one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
+    /// Soft wrap turned on / off for this file (Alt+Z), over the setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<bool>,
 }
 
 /// Everything about one project's window worth restoring.
@@ -96,6 +99,10 @@ pub struct ProjectState {
     pub bottom_height: f32,
     pub tabs: Vec<TabState>,
     pub active_tab: usize,
+    /// The right half of a split editor (empty: not split) and the left half's share.
+    pub split_tabs: Vec<TabState>,
+    pub split_active: usize,
+    pub split_ratio: f32,
     /// Expanded folders of the file tree (besides the project root).
     pub expanded: Vec<PathBuf>,
     /// Expanded nodes of the Database panel: connections, groups, tables.
@@ -121,6 +128,9 @@ impl Default for ProjectState {
             bottom_height: 260.,
             tabs: Vec::new(),
             active_tab: 0,
+            split_tabs: Vec::new(),
+            split_active: 0,
+            split_ratio: 0.5,
             expanded: Vec::new(),
             db_expanded: Vec::new(),
             python: None,

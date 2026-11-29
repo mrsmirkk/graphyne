@@ -248,7 +248,7 @@ pub struct GitPanel {
     blocked: Vec<(String, SecretFinding)>,
     busy: bool,
     /// Open editors, flushed to disk before every commit.
-    pub pane: Option<WeakEntity<crate::editor_pane::EditorPane>>,
+    pub panes: Vec<WeakEntity<crate::editor_pane::EditorPane>>,
     /// Blocks deselected in diff views: those files are committed partially.
     pub hunk_excluded: crate::diff_view::HunkSelection,
     _sub: Subscription,
@@ -288,7 +288,7 @@ impl GitPanel {
             status: None,
             blocked: Vec::new(),
             busy: false,
-            pane: None,
+            panes: Vec::new(),
             hunk_excluded: Default::default(),
             _sub: sub,
         };
@@ -355,7 +355,7 @@ impl GitPanel {
             cx.emit(PanelEvent::Notify("This repository has no remote to pull from or push to (git remote add origin <url>)".into(), true));
             return;
         }
-        let saves = if op.touches_files() { self.pane.as_ref().and_then(|p| p.update(cx, |p, cx| p.save_all(cx)).ok()).unwrap_or_default() } else { Vec::new() };
+        let saves = if op.touches_files() { self.save_editors(cx) } else { Vec::new() };
         self.op = Some(op.progress().into());
         self.confirm_delete = None;
         self.confirm_rollback = None;
@@ -418,6 +418,11 @@ impl GitPanel {
             .ok();
         })
         .detach();
+    }
+
+    /// Unsaved editors of both halves of a split go to disk (git reads the files).
+    fn save_editors(&self, cx: &mut Context<Self>) -> Vec<Task<()>> {
+        self.panes.iter().filter_map(|p| p.update(cx, |p, cx| p.save_all(cx)).ok()).flatten().collect()
     }
 
     /// A line for the status under the Commit button (from the merge window).
@@ -633,7 +638,7 @@ impl GitPanel {
         let unchecked = self.unchecked.clone();
         let hunk_excluded = self.hunk_excluded.clone();
         // Auto-save contract: unsaved buffers reach disk before git looks at the tree.
-        let saves = self.pane.as_ref().and_then(|p| p.update(cx, |p, cx| p.save_all(cx)).ok()).unwrap_or_default();
+        let saves = self.save_editors(cx);
         self.busy = true;
         self.status = Some(("Running Secrets Guard…".into(), false));
         cx.notify();

@@ -40,6 +40,7 @@ actions!(
         GitPush,
         GitFetch,
         GitBranches,
+        SplitMove,
     ]
 );
 
@@ -116,6 +117,7 @@ pub mod editor {
             UnselectOccurrence,
             SelectAllOccurrences,
             ToggleBlame,
+            ToggleSoftWrap,
         ]
     );
 }
