@@ -29,6 +29,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod find;
 mod lsp;
 mod markdown;
 
@@ -145,6 +146,7 @@ pub struct Editor {
     pub hunks: Arc<Vec<DiffHunk>>,
     diff_popup: Option<usize>,
     bp_edit: Option<BpEdit>,
+    find_bar: Option<find::FindBar>,
     pub secrets: Arc<Vec<SecretFinding>>,
     expand_stack: Vec<Selection>,
     completion: Option<Completion>,
@@ -209,6 +211,7 @@ impl Editor {
             hunks: Arc::new(Vec::new()),
             diff_popup: None,
             bp_edit: None,
+            find_bar: None,
             secrets: Arc::new(Vec::new()),
             expand_stack: Vec::new(),
             completion: None,
@@ -579,6 +582,9 @@ impl Editor {
             self.shift_folds(d.start_point.row, d.old_end_point.row, d.new_end_point.row);
         }
         self.after_lsp_edit(cx);
+        if self.find_bar.is_some() {
+            self.refresh_find(false, cx);
+        }
         self.expand_stack.clear();
         self.diff_popup = None;
         self.autoscroll = true;
@@ -814,11 +820,14 @@ impl Editor {
         self.completion = None;
         cx.notify();
     }
-    fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+    fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         let lsp_popup = self.lsp.actions.take().is_some() | self.lsp.hover.take().is_some() | self.lsp.signature.take().is_some();
         if self.completion.take().is_some() | self.diff_popup.take().is_some() | self.bp_edit.take().is_some() | lsp_popup {
             cx.notify();
             return;
+        }
+        if self.find_bar.is_some() {
+            return self.close_find(window, cx);
         }
         if !self.sel.is_empty() {
             self.set_selection(Selection::caret(self.sel.head), false, cx);
@@ -1258,7 +1267,7 @@ impl Editor {
         Some(
             deferred(
                 anchored().position(edit.anchor + point(px(6.), px(10.))).snap_to_window_with_margin(px(8.)).child(
-                    div()
+                    find::shield_editor(div())
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .w(px(360.))
@@ -2200,6 +2209,8 @@ struct PaintState {
     char_width: Pixels,
     cursor: Option<(usize, usize)>,
     selection: Range<usize>,
+    /// Find-bar matches on the visible rows (char range, current one).
+    find: Vec<(Range<usize>, bool)>,
     focused: bool,
     show_cursor: bool,
     hunks: Arc<Vec<DiffHunk>>,
@@ -2482,6 +2493,11 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             }
 
             let sel = e.sel.range();
+            let find = {
+                let start = e.buffer.line_to_char(first_row.min(e.buffer.len_lines().saturating_sub(1)));
+                let end = if last_row + 1 >= e.buffer.len_lines() { e.buffer.len_chars() } else { e.buffer.line_to_char(last_row + 1) };
+                e.find_matches_in(start..end)
+            };
             let (cursor_row, cursor_col) = e.buffer.row_col(e.sel.head);
             let total_h = line_height * total_rows as f32;
             let scrollbar = (total_h > bounds.size.height).then(|| {
@@ -2499,6 +2515,7 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 char_width,
                 cursor: Some((cursor_row, cursor_col)),
                 selection: sel,
+                find,
                 focused,
                 show_cursor: e.cursor_visible,
                 show_fold_arrows: e.mouse_in_gutter,
@@ -2536,6 +2553,28 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             };
             let sel_color = if state.focused { color(c::SELECTION) } else { color(c::SELECTION_INACTIVE) };
             window.with_content_mask(Some(gpui::ContentMask { bounds: text_area }), |window| {
+                // Find-bar matches (under the selection, which covers the current one).
+                for (m, current) in &state.find {
+                    for (ri, r) in state.rows.iter().enumerate() {
+                        let RowKind::Line { line, col_to_byte, .. } = &r.kind else { continue };
+                        let Some((line_start, line_len)) = row_spans[ri] else { continue };
+                        if m.end <= line_start || m.start > line_start + line_len {
+                            continue;
+                        }
+                        let sc = m.start.saturating_sub(line_start).min(line_len);
+                        let ec = m.end.saturating_sub(line_start).min(line_len);
+                        let x0 = line.x_for_index(col_to_byte[sc.min(col_to_byte.len() - 1)]);
+                        let x1 = line.x_for_index(col_to_byte[ec.min(col_to_byte.len() - 1)]);
+                        if x1 > x0 {
+                            let b = Bounds::from_corners(point(state.text_x + x0, r.y + px(1.)), point(state.text_x + x1, r.y + lh - px(1.)));
+                            let mut quad = fill(b, color_a(c::YELLOW, if *current { 0.40 } else { 0.18 })).corner_radii(px(3.));
+                            if *current {
+                                quad = quad.border_widths(px(1.)).border_color(color_a(c::YELLOW, 0.9));
+                            }
+                            window.paint_quad(quad);
+                        }
+                    }
+                }
                 // Selection.
                 if !state.selection.is_empty() {
                     for (ri, r) in state.rows.iter().enumerate() {
@@ -2944,6 +2983,7 @@ impl Render for Editor {
         let completion = self.render_completion(window, cx);
         let diff_popup = self.render_diff_popup(cx);
         let bp_editor = self.render_bp_editor(cx);
+        let find_bar = self.render_find_bar(cx);
         let focused = self.focus_handle.is_focused(window);
         let hover = self.render_hover(cx);
         let signature = if focused { self.render_signature() } else { None };
@@ -3013,6 +3053,10 @@ impl Render for Editor {
             .on_action(cx.listener(Self::parameter_info))
             .on_action(cx.listener(Self::toggle_breakpoint))
             .on_action(cx.listener(Self::edit_breakpoint))
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::find_replace))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -3023,6 +3067,7 @@ impl Render for Editor {
             .children(completion)
             .children(diff_popup)
             .children(bp_editor)
+            .children(find_bar)
             .children(hover)
             .children(signature)
             .children(actions)

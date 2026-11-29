@@ -97,6 +97,10 @@ pub mod editor {
             ParameterInfo,
             ToggleBreakpoint,
             EditBreakpoint,
+            Find,
+            FindReplace,
+            FindNext,
+            FindPrevious,
         ]
     );
 }
@@ -163,6 +167,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(&m("mod-x"), editor::Cut, ed),
         KeyBinding::new(&m("mod-v"), editor::Paste, ed),
         KeyBinding::new("escape", editor::Escape, ed),
+        // The find bar's fields: Shift+Enter steps back.
+        KeyBinding::new("shift-enter", editor::FindPrevious, Some("FindBar")),
         // Text inputs
         KeyBinding::new("backspace", input::Backspace, ti),
         KeyBinding::new("delete", input::Delete, ti),
