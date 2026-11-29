@@ -27,6 +27,8 @@ pub enum FileTreeEvent {
     Deleted(PathBuf),
     /// A file operation failed (shown as a notification).
     Error(String),
+    /// Local History of a file or a folder (is_dir).
+    ShowHistory(PathBuf, bool),
 }
 
 #[derive(Clone)]
@@ -129,6 +131,8 @@ pub struct FileTree {
     confirm_delete: Option<(PathBuf, bool, Point<Pixels>)>,
     /// The folder a drag would drop into (it and its rows are tinted).
     drop_target: Option<PathBuf>,
+    /// Files about to be deleted are kept as Local History versions first.
+    pub history: Option<std::sync::Arc<graphyne_core::local_history::LocalHistory>>,
 }
 
 impl EventEmitter<FileTreeEvent> for FileTree {}
@@ -157,6 +161,7 @@ impl FileTree {
             edit: None,
             confirm_delete: None,
             drop_target: None,
+            history: None,
         };
         tree.load_dir(root, cx);
         tree
@@ -646,8 +651,18 @@ impl FileTree {
     fn delete(&mut self, cx: &mut Context<Self>) {
         let Some((path, _, _)) = self.confirm_delete.take() else { return };
         let target = path.clone();
+        let history = self.history.clone();
         cx.spawn(async move |this, cx| {
-            let done = cx.background_spawn(async move { graphyne_core::fs_ops::move_to_trash(&target) }).await;
+            let done = cx
+                .background_spawn(async move {
+                    if let Some(h) = history {
+                        if let Err(e) = h.record_deleted(&target) {
+                            log::warn!("local history: {e:#}");
+                        }
+                    }
+                    graphyne_core::fs_ops::move_to_trash(&target)
+                })
+                .await;
             this.update(cx, |this, cx| {
                 match done {
                     Ok(()) => {
@@ -833,6 +848,14 @@ impl FileTree {
                 d.child(item("tree-copy-rel", "Copy Relative Path", None, Icon::Copy).on_click(cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(rel.replace('\\', "/")));
                     this.menu = None;
+                    cx.notify();
+                })))
+            })
+            .when(in_project, |d| {
+                let history_path = path.clone();
+                d.child(item("tree-history", "Local History", None, Icon::History).on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    cx.emit(FileTreeEvent::ShowHistory(history_path.clone(), is_dir));
                     cx.notify();
                 })))
             })

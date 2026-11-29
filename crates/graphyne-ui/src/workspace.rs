@@ -13,6 +13,7 @@ use crate::database::{ConnectionForm, DatabasePanel, DbPanelEvent, DbStore, Engi
 use crate::editor_pane::{EditorPane, PaneEvent, PaneItem};
 use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::git_branches::{BranchesEvent, BranchesPopup};
+use crate::history_view::{HistoryEvent, HistoryView};
 use crate::merge_view::{MergeEvent, MergeView};
 use crate::panels::{FindPanel, GitOp, GitPanel, HistoryPanel, PanelEvent};
 use crate::search_everywhere::{IdeAction, SearchEverywhere as SearchView, SearchEvent, SearchItem};
@@ -150,6 +151,9 @@ pub struct Workspace {
     branches: Option<(Entity<BranchesPopup>, Subscription)>,
     /// The merge window of a conflicted file.
     merge_view: Option<(Entity<MergeView>, Subscription)>,
+    /// Versions of the project's files (Local History); `None` without a state folder.
+    local_history: Option<std::sync::Arc<graphyne_core::local_history::LocalHistory>>,
+    history_view: Option<(Entity<HistoryView>, Subscription)>,
     /// A merge was waiting at the last Git refresh (the Git tab opens when one starts).
     was_merging: bool,
     /// Files in the order they were last in front, newest first.
@@ -226,6 +230,17 @@ impl Workspace {
     /// `state`: this project's layout from the last session (tabs, panels, …), if any.
     pub fn new(root: PathBuf, state: Option<ProjectState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let file_tree = cx.new(|cx| FileTree::new(root.clone(), cx));
+        // Local History lives in the project's state folder; old versions are dropped at start.
+        let local_history = graphyne_core::session::project_data_dir(&root).map(|dir| std::sync::Arc::new(graphyne_core::local_history::LocalHistory::open(&root, &dir)));
+        if let Some(h) = local_history.clone() {
+            cx.background_spawn(async move {
+                if let Err(e) = h.prune() {
+                    log::warn!("local history: {e:#}");
+                }
+            })
+            .detach();
+        }
+        file_tree.update(cx, |t, _| t.history = local_history.clone());
         let find = cx.new(|cx| FindPanel::new(root.clone(), cx));
         let git = cx.new(|cx| GitPanel::new(root.clone(), cx));
         let history = cx.new(|cx| HistoryPanel::new(root.clone(), cx));
@@ -238,7 +253,13 @@ impl Workspace {
         for p in [&pane, &pane2] {
             p.update(cx, |p, _| p.debugger = Some(debugger.clone()));
         }
-        git.update(cx, |g, _| g.panes = vec![pane.downgrade(), pane2.downgrade()]);
+        git.update(cx, |g, _| {
+            g.panes = vec![pane.downgrade(), pane2.downgrade()];
+            g.history = local_history.clone();
+        });
+        for p in [&pane, &pane2] {
+            p.update(cx, |p, _| p.history = local_history.clone());
+        }
         // Line-level staging: diff views tick blocks, the Git tab commits them.
         let hunk_excluded = crate::diff_view::HunkSelection::default();
         git.update(cx, |g, _| g.hunk_excluded = hunk_excluded.clone());
@@ -293,6 +314,16 @@ impl Workspace {
                 for p in this.panes.clone() {
                     p.update(cx, |p, cx| p.paths_moved(&from, &to, cx));
                 }
+                // The history goes with the file.
+                if let Some(h) = this.local_history.clone() {
+                    let (from, to) = (from.clone(), to.clone());
+                    cx.background_spawn(async move {
+                        if let Err(e) = h.moved(&from, &to) {
+                            log::warn!("local history: {e:#}");
+                        }
+                    })
+                    .detach();
+                }
                 this.git.update(cx, |g, cx| g.refresh(cx));
             }
             FileTreeEvent::Deleted(path) => {
@@ -302,6 +333,7 @@ impl Workspace {
                 }
                 this.git.update(cx, |g, cx| g.refresh(cx));
             }
+            FileTreeEvent::ShowHistory(path, is_dir) => this.open_history(Some(path.clone()), *is_dir, window, cx),
             FileTreeEvent::Error(text) => {
                 this.notify_user(text.clone(), true, cx);
                 this.show_notifications = true;
@@ -469,6 +501,8 @@ impl Workspace {
             search: None,
             branches: None,
             merge_view: None,
+            local_history,
+            history_view: None,
             was_merging: false,
             recent_files: Vec::new(),
             nav_back: Vec::new(),
@@ -2224,6 +2258,87 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The Local History window of a file, a folder (`is_dir`) or the project (`None`).
+    fn open_history(&mut self, path: Option<PathBuf>, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(history) = self.local_history.clone() else {
+            self.notify_user("Local History needs Graphyne's settings folder, which isn't available", true, cx);
+            return;
+        };
+        let rel = path.as_deref().and_then(|p| history.rel(p)).unwrap_or_default();
+        let is_file = path.is_some() && !is_dir;
+        let view = cx.new(|cx| HistoryView::new(history, rel, is_file, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, ev, window, cx| {
+            if let HistoryEvent::Restore { path, text } = ev {
+                this.restore_version(path.clone(), text.clone(), cx);
+            }
+            this.history_view = None;
+            this.pane().read(cx).focus_active(window, cx);
+            cx.notify();
+        });
+        window.focus(&view.focus_handle(cx));
+        self.history_view = Some((view, sub));
+        cx.notify();
+    }
+
+    /// Local History's Restore: the file gets `text` back. An open editor takes it as one
+    /// undoable edit; the text it replaces is kept as a version first.
+    fn restore_version(&mut self, path: PathBuf, text: String, cx: &mut Context<Self>) {
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let editor = self.panes.iter().find_map(|p| p.read(cx).editor_for(&path, cx));
+        let history = self.local_history.clone();
+        match editor {
+            Some(editor) => {
+                if let (Some(h), Some(now)) = (history, editor.read(cx).text_for_history()) {
+                    let p = path.clone();
+                    cx.background_spawn(async move {
+                        let _ = h.record(&p, Some(now.as_bytes()), "Before restore");
+                    })
+                    .detach();
+                }
+                editor.update(cx, |e, cx| e.restore_text(&text, cx));
+                self.notify_user(format!("Restored {name}: Ctrl+Z takes it back"), false, cx);
+            }
+            None => {
+                cx.spawn(async move |this, cx| {
+                    let p = path.clone();
+                    let result = cx
+                        .background_spawn(async move {
+                            if let Some(h) = &history {
+                                let _ = h.record_file(&p, "Before restore");
+                            }
+                            if let Some(parent) = p.parent() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                            graphyne_core::fs_util::atomic_write(&p, text.as_bytes())?;
+                            if let Some(h) = &history {
+                                let _ = h.record(&p, Some(text.as_bytes()), "Restored");
+                            }
+                            anyhow::Ok(())
+                        })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        match result {
+                            Ok(()) => this.notify_user(format!("Restored {name}"), false, cx),
+                            Err(e) => this.notify_user(format!("Couldn't restore {name}: {e:#}"), true, cx),
+                        }
+                        this.git.update(cx, |g, cx| g.refresh(cx));
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn local_history(&mut self, _: &LocalHistory, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.pane().read(cx).active_editor().and_then(|e| e.read(cx).path.clone());
+        self.open_history(path, false, window, cx);
+    }
+
+    fn local_history_project(&mut self, _: &LocalHistoryProject, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_history(None, true, window, cx);
+    }
+
     fn open_merge(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let git = self.git.read(cx);
         let Some(root) = git.info.as_ref().map(|i| i.root.clone()) else { return };
@@ -2437,6 +2552,8 @@ impl Workspace {
                 }
             }
             IdeAction::SplitMove => self.split_move(&SplitMove, window, cx),
+            IdeAction::LocalHistory => self.local_history(&LocalHistory, window, cx),
+            IdeAction::LocalHistoryProject => self.local_history_project(&LocalHistoryProject, window, cx),
             IdeAction::GitBlame => {
                 if let Some(editor) = self.pane().read(cx).active_editor() {
                     editor.update(cx, |e, cx| e.toggle_blame(cx));
@@ -3467,6 +3584,8 @@ impl Workspace {
                     .child(action("file-close-all", "Close All Tabs", None, true, Box::new(CloseAllTabs)))
                     .child(close_project)
                     .child(separator())
+                    .child(action("file-history", "Local History…", None, true, if has_editor { Box::new(LocalHistory) as Box<dyn gpui::Action> } else { Box::new(LocalHistoryProject) }))
+                    .child(separator())
                     .child(action("file-settings", "Settings…", Some("Ctrl+,"), true, Box::new(OpenSettings)))
                     .child(action("file-exit", "Exit", None, true, Box::new(Quit)))
             }
@@ -3796,6 +3915,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::navigate_forward))
             .on_action(cx.listener(Self::git_pull))
             .on_action(cx.listener(Self::split_move))
+            .on_action(cx.listener(Self::local_history))
+            .on_action(cx.listener(Self::local_history_project))
             .on_action(cx.listener(Self::git_push))
             .on_action(cx.listener(Self::git_fetch))
             .on_action(cx.listener(Self::git_branches))
@@ -3818,6 +3939,28 @@ impl Render for Workspace {
             .child(islands)
             .child(status)
             .children(search_overlay)
+            .when_some(self.history_view.as_ref().map(|(v, _)| v.clone()), |d, view| {
+                d.child(
+                    div()
+                        .id("history-scrim")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .p(px(28.))
+                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded(px(10.))
+                                .overflow_hidden()
+                                .bg(color(c::ISLAND))
+                                .border_1()
+                                .border_color(color(c::POPUP_BORDER))
+                                .shadow_lg()
+                                .child(view),
+                        ),
+                )
+            })
             .when_some(self.merge_view.as_ref().map(|(v, _)| v.clone()), |d, view| {
                 d.child(
                     div()

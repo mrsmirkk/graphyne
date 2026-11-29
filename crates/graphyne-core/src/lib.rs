@@ -17,6 +17,7 @@ pub mod fs_util;
 pub mod fuzzy;
 pub mod language;
 pub mod libraries;
+pub mod local_history;
 pub mod live_server;
 pub mod lua;
 pub mod presets;

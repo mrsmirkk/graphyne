@@ -67,6 +67,8 @@ pub enum EditorEvent {
     Jumped(usize, usize),
     /// "Install package" quick fix: pip install this into the project's interpreter.
     PipInstall(String),
+    /// The file changed on disk and the editor took the new text.
+    Reloaded,
 }
 
 #[derive(Clone)]
@@ -300,6 +302,21 @@ impl Editor {
         self.sel.range().len()
     }
 
+    /// The text as it would be saved, for Local History (`None` for a file too big for it).
+    pub fn text_for_history(&self) -> Option<String> {
+        (self.buffer.len_bytes() as u64 <= graphyne_core::local_history::MAX_FILE_BYTES).then(|| self.buffer.text_for_save())
+    }
+
+    /// Local History's Restore: the whole text replaced as one undo step, then saved.
+    pub fn restore_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let len = self.buffer.len_chars();
+        let caret = self.sel.head.min(text.chars().count());
+        self.replace(0..len, text, Selection::caret(caret), cx);
+        if let Some(task) = self.save(cx) {
+            task.detach();
+        }
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.buffer.is_dirty()
     }
@@ -390,6 +407,7 @@ impl Editor {
                 let v = this.buffer.version();
                 this.buffer.mark_saved(v);
                 this.refresh_blame(Duration::ZERO, cx);
+                cx.emit(EditorEvent::Reloaded);
                 this.sel = Selection::caret(this.sel.head.min(this.buffer.len_chars()));
                 this.tree = None;
                 this.lsp.hints = Arc::new(Vec::new());

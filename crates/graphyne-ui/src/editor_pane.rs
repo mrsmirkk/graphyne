@@ -90,6 +90,8 @@ pub struct EditorPane {
     pub db: Option<Entity<DbStore>>,
     /// Which half of a split this pane is (`Some(true)`: the right one); `None` when not split.
     pub side: Option<bool>,
+    /// Versions of files kept when they are opened, saved or changed on disk.
+    pub history: Option<std::sync::Arc<graphyne_core::local_history::LocalHistory>>,
 }
 
 /// A tab being dragged: to another place in its strip or to the other half of a split.
@@ -165,6 +167,7 @@ impl EditorPane {
             opening: HashMap::new(),
             db: None,
             side: None,
+            history: None,
         }
     }
 
@@ -529,8 +532,13 @@ impl EditorPane {
     fn new_editor(&mut self, path: PathBuf, buffer: graphyne_core::Buffer, cx: &mut Context<Self>) -> Entity<Editor> {
         let (root, store, debugger) = (self.root.clone(), self.lsp_store.clone(), self.debugger.clone());
         let editor = cx.new(|cx| Editor::new(Some(path), buffer, root, Some(store), debugger, cx));
-        self.subs.push(cx.subscribe(&editor, |_, editor, ev, cx| match ev {
-            EditorEvent::Saved => cx.emit(PaneEvent::Saved),
+        self.keep_version(&editor, "Opened", cx);
+        self.subs.push(cx.subscribe(&editor, |this, editor, ev, cx| match ev {
+            EditorEvent::Saved => {
+                this.keep_version(&editor, "Saved", cx);
+                cx.emit(PaneEvent::Saved)
+            }
+            EditorEvent::Reloaded => this.keep_version(&editor, "Changed on disk", cx),
             EditorEvent::Edited => cx.emit(PaneEvent::Changed),
             EditorEvent::OpenLocation(p, l, c) => cx.emit(PaneEvent::OpenLocation(p.clone(), *l, *c)),
             EditorEvent::ApplyEdits(e) => cx.emit(PaneEvent::ApplyEdits(e.clone())),
@@ -543,6 +551,19 @@ impl EditorPane {
             EditorEvent::PipInstall(p) => cx.emit(PaneEvent::PipInstall(p.clone())),
         }));
         editor
+    }
+
+    /// Keep the editor's text as a Local History version (in the background).
+    fn keep_version(&self, editor: &Entity<Editor>, label: &'static str, cx: &mut Context<Self>) {
+        let Some(history) = self.history.clone() else { return };
+        let e = editor.read(cx);
+        let (Some(path), Some(text)) = (e.path.clone(), e.text_for_history()) else { return };
+        cx.background_spawn(async move {
+            if let Err(err) = history.record(&path, Some(text.as_bytes()), label) {
+                log::warn!("local history: {err:#}");
+            }
+        })
+        .detach();
     }
 
     fn new_diff_view(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Entity<DiffView> {

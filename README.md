@@ -90,6 +90,12 @@ single portable `.exe`.
   to the other half; tabs can be dragged between the halves and along the tab strip, and the
   divider dragged. A file is open in one half only, so its edits never diverge. The split
   is restored with the session.
+- **Local History**: Graphyne keeps a version of a file each time it is opened, saved (saves a
+  minute apart are one), changed by another program, renamed, deleted or rolled back — without
+  Git. Right-click a file or folder in the tree → **Local History**, or the ☰ menu / Search
+  Everywhere: the versions with a diff against now, and **Restore This Version** (undoable;
+  deleted files come back). Kept 30 days, up to 300 MB, in Graphyne's state folder, not in
+  the project.
 - **Soft wrap**: long lines go on in the rows below, indented like the line, with `↑` `↓`
   moving by those rows. On for Markdown and text files (Settings → Editor: off / text files /
   all files); `Alt+Z` or `Alt+Shift+Z` turns it on or off for one file, remembered with the tab.

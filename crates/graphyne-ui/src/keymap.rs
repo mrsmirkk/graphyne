@@ -96,6 +96,8 @@ pub static COMMANDS: &[Command] = &[
     cmd!("unfold", "Unfold", "Editor", "Editor", ["mod-="], editor::UnfoldRegion),
     cmd!("fold_all", "Fold All", "Editor", "Editor", ["mod-shift--", "mod-_"], editor::FoldAll),
     cmd!("unfold_all", "Unfold All", "Editor", "Editor", ["mod-shift-=", "mod-+"], editor::UnfoldAll),
+    cmd!("local_history", "Local History of This File", "Files and tabs", "Workspace", [], actions::LocalHistory),
+    cmd!("local_history_project", "Local History of the Project (recent changes)", "Files and tabs", "Workspace", [], actions::LocalHistoryProject),
     cmd!("git_pull", "Pull (update the branch)", "Git", "Workspace", ["mod-t"], actions::GitPull),
     cmd!("git_push", "Push", "Git", "Workspace", [], actions::GitPush),
     cmd!("git_fetch", "Fetch", "Git", "Workspace", [], actions::GitFetch),

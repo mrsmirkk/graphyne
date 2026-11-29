@@ -15,6 +15,7 @@ mod file_icons_data;
 mod file_tree;
 mod git_branches;
 mod hex_view;
+mod history_view;
 mod keymap;
 mod lsp_store;
 mod lua_bridge;

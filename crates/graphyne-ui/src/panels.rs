@@ -249,6 +249,8 @@ pub struct GitPanel {
     busy: bool,
     /// Open editors, flushed to disk before every commit.
     pub panes: Vec<WeakEntity<crate::editor_pane::EditorPane>>,
+    /// Files rolled back are kept as Local History versions first.
+    pub history: Option<std::sync::Arc<graphyne_core::local_history::LocalHistory>>,
     /// Blocks deselected in diff views: those files are committed partially.
     pub hunk_excluded: crate::diff_view::HunkSelection,
     _sub: Subscription,
@@ -289,6 +291,7 @@ impl GitPanel {
             blocked: Vec::new(),
             busy: false,
             panes: Vec::new(),
+            history: None,
             hunk_excluded: Default::default(),
             _sub: sub,
         };
@@ -365,10 +368,19 @@ impl GitPanel {
                 save.await;
             }
             let job = op.clone();
+            let history = this.update(cx, |this, _| this.history.clone()).ok().flatten();
             let result = cx
                 .background_spawn(async move {
                     use graphyne_git::cli;
                     let root = info.root.clone();
+                    // What a rollback throws away stays in Local History.
+                    if let (GitOp::Rollback(files), Some(h)) = (&job, &history) {
+                        for (rel, _) in files {
+                            if let Err(e) = h.record_file(&root.join(rel), "Before rollback") {
+                                log::warn!("local history: {e:#}");
+                            }
+                        }
+                    }
                     match job {
                         GitOp::Fetch => cli::fetch(&root),
                         GitOp::Pull => cli::pull(&root),

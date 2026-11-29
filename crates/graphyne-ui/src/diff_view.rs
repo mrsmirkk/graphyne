@@ -70,6 +70,10 @@ pub struct DiffView {
     /// Shared horizontal offset of both columns.
     scroll_x: f32,
     char_w: f32,
+    /// Two given texts instead of HEAD and the file (Local History): no commit checkboxes.
+    fixed: Option<Arc<(String, String)>>,
+    /// Column titles.
+    labels: (SharedString, SharedString),
 }
 
 impl EventEmitter<DiffEvent> for DiffView {}
@@ -92,6 +96,27 @@ impl DiffView {
             excluded,
             scroll_x: 0.,
             char_w: 8.,
+            fixed: None,
+            labels: ("HEAD".into(), "Working tree".into()),
+        };
+        view.refresh(cx);
+        view
+    }
+
+    /// Compare two given texts of `path` (left: `left`, right: `right`).
+    pub fn compare(path: PathBuf, labels: (SharedString, SharedString), left: String, right: String, cx: &mut Context<Self>) -> Self {
+        let mut view = Self {
+            path,
+            focus_handle: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            data: None,
+            error: None,
+            last_jump: None,
+            excluded: Default::default(),
+            scroll_x: 0.,
+            char_w: 8.,
+            fixed: Some(Arc::new((left, right))),
+            labels,
         };
         view.refresh(cx);
         view
@@ -104,8 +129,20 @@ impl DiffView {
     /// Reload HEAD and working-tree text (after saves, external edits, commits).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
+        let fixed = self.fixed.clone();
         cx.spawn(async move |this, cx| {
-            let loaded = cx.background_spawn(async move { load(&path) }).await;
+            let loaded = cx
+                .background_spawn(async move {
+                    match fixed {
+                        Some(texts) => Ok(compare_texts(&path, texts.0.replace("
+", "
+"), texts.1.replace("
+", "
+"))),
+                        None => load(&path),
+                    }
+                })
+                .await;
             this.update(cx, |this, cx| {
                 match loaded {
                     Ok(data) => {
@@ -187,6 +224,11 @@ fn load(path: &Path) -> Result<Loaded, String> {
     } else {
         String::new()
     };
+    Ok(compare_texts(path, base, current))
+}
+
+/// Rows, blocks and highlights of `base` (left) against `current` (right).
+fn compare_texts(path: &Path, base: String, current: String) -> Loaded {
     let rows = graphyne_git::side_by_side(&base, &current);
     let hunk_sigs = graphyne_git::hunk_signatures(&base, &current);
     let mut hunk_of_row = Vec::with_capacity(rows.len());
@@ -217,7 +259,7 @@ fn load(path: &Path) -> Result<Loaded, String> {
         })
         .collect();
     let max_cols = left.lines.iter().chain(right.lines.iter()).map(|l| l.chars().count()).max().unwrap_or(0);
-    Ok(Loaded { left, right, rows, hunk_of_row, hunk_sigs, words, added, removed, max_cols })
+    Loaded { left, right, rows, hunk_of_row, hunk_sigs, words, added, removed, max_cols }
 }
 
 /// Lines plus per-line syntax spans (skipped for very large files).
@@ -377,7 +419,8 @@ impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let font_id = window.text_system().resolve_font(&gpui::font(theme::fonts().code));
         self.char_w = window.text_system().advance(font_id, px(theme::code_size()), 'm').map(|s| f32::from(s.width)).unwrap_or(8.);
-        let header_label = |t: &'static str, indent: f32| div().flex_1().pl(px(indent)).text_color(color(c::TEXT_DIM)).child(t);
+        let header_label = |t: SharedString, indent: f32| div().flex_1().pl(px(indent)).text_color(color(c::TEXT_DIM)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(t);
+        let staging = self.fixed.is_none();
         let (added, removed) = self.data.as_ref().map(|d| (d.added, d.removed)).unwrap_or_default();
         let excluded = self.excluded_set();
         let total_blocks = self.data.as_ref().map(|d| d.hunk_sigs.len()).unwrap_or(0);
@@ -393,9 +436,9 @@ impl Render for DiffView {
             .border_b_1()
             .border_color(color(c::BORDER))
             .text_size(px(theme::UI_SMALL))
-            .child(header_label("HEAD", NUMBER_W))
+            .child(header_label(self.labels.0.clone(), NUMBER_W))
             .child(div().w(px(GUTTER_W)))
-            .child(header_label("Working tree", NUMBER_W + CHECK_W))
+            .child(header_label(self.labels.1.clone(), NUMBER_W + if staging { CHECK_W } else { 0. }))
             .when(skipped > 0, |d| d.child(div().text_color(color(c::TEXT_DIM)).child(format!("{} of {total_blocks} changes in commit", total_blocks - skipped))))
             .child(div().text_color(color(c::GIT_ADDED)).child(format!("+{added}")))
             .child(div().text_color(color(c::RED)).child(format!("−{removed}")))
@@ -409,9 +452,14 @@ impl Render for DiffView {
         let body = match (&self.data, &self.error) {
             (_, Some(err)) => div().flex_1().flex().items_center().justify_center().text_color(color(c::TEXT_DIM)).child(err.clone()).into_any_element(),
             (None, None) => div().flex_1().into_any_element(),
-            (Some(data), None) if data.rows.iter().all(|r| r.kind == SideKind::Same) => {
-                div().flex_1().flex().items_center().justify_center().text_color(color(c::TEXT_DIM)).child("No changes against HEAD").into_any_element()
-            }
+            (Some(data), None) if data.rows.iter().all(|r| r.kind == SideKind::Same) => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(color(c::TEXT_DIM))
+                .child(if staging { "No changes against HEAD" } else { "The same as now" })
+                .into_any_element(),
             (Some(data), None) => {
                 let data = data.clone();
                 let scroll_x = self.scroll_x;
@@ -429,7 +477,7 @@ impl Render for DiffView {
                             };
                             // Checkbox on the first row of each block: include it in the next
                             // commit. Same look as the Git tab's file checkboxes.
-                            let checkbox = (row.hunk.is_some_and(|h| h.index == 0)).then_some(sig).flatten().map(|sig| {
+                            let checkbox = (staging && row.hunk.is_some_and(|h| h.index == 0)).then_some(sig).flatten().map(|sig| {
                                 div()
                                     .id(("hunk-check", ix))
                                     .size(px(14.))
@@ -466,7 +514,7 @@ impl Render for DiffView {
                                     is_left: false,
                                     excluded: is_excluded,
                                     scroll_x,
-                                    check: Some(checkbox),
+                                    check: staging.then_some(checkbox),
                                 }))
                         })
                         .collect()

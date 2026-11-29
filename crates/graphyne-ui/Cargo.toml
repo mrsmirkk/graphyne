@@ -11,6 +11,7 @@ graphyne-syntax.workspace = true
 graphyne-lua.workspace = true
 graphyne-terminal.workspace = true
 graphyne-git.workspace = true
+chrono.workspace = true
 graphyne-lsp.workspace = true
 graphyne-dap.workspace = true
 graphyne-db.workspace = true
