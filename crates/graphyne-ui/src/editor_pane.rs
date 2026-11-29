@@ -931,12 +931,12 @@ impl EditorPane {
             format!("{errors} error(s), {warnings} warning(s)")
         };
         Some(
+            // In the tab strip's right end, not over the code.
             div()
                 .id("problems")
-                .absolute()
-                .top(px(8.))
-                .right(px(16.))
                 .flex()
+                .flex_none()
+                .ml(px(4.))
                 .items_center()
                 .gap(px(4.))
                 .h(px(22.))
@@ -1161,7 +1161,8 @@ impl Render for EditorPane {
                 }), None)(w, cx))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::SplitMove), cx))
         });
-        let header = island_header().child(strip).children(list_button).children(split_button);
+        let problems = self.render_problems(cx);
+        let header = island_header().child(strip).children(list_button).children(problems).children(split_button);
         let body: gpui::AnyElement = match self.items.get(self.active) {
             Some(PaneItem::Editor(e)) => e.clone().into_any_element(),
             Some(PaneItem::Hex(h)) => h.clone().into_any_element(),
@@ -1172,7 +1173,6 @@ impl Render for EditorPane {
             Some(PaneItem::DbTable(t)) => t.clone().into_any_element(),
             None => empty_state(cx).into_any_element(),
         };
-        let problems = self.render_problems(cx);
         island()
             .id("editor-pane")
             .track_focus(&self.focus_handle)
@@ -1183,7 +1183,7 @@ impl Render for EditorPane {
             .drag_over::<DraggedTab>(|s, _, _, _| s.border_color(color_a(c::ACCENT, 0.6)))
             .on_drop(cx.listener(|this, tab: &DraggedTab, window, cx| this.drop_tab(tab, None, window, cx)))
             .child(header)
-            .child(div().flex_1().min_h(px(0.)).relative().child(body).children(problems))
+            .child(div().flex_1().min_h(px(0.)).relative().child(body))
             .children(tab_list)
     }
 }
