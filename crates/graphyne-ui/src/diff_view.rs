@@ -134,11 +134,7 @@ impl DiffView {
             let loaded = cx
                 .background_spawn(async move {
                     match fixed {
-                        Some(texts) => Ok(compare_texts(&path, texts.0.replace("
-", "
-"), texts.1.replace("
-", "
-"))),
+                        Some(texts) => Ok(compare_texts(&path, texts.0.replace("\r\n", "\n"), texts.1.replace("\r\n", "\n"))),
                         None => load(&path),
                     }
                 })
