@@ -137,6 +137,11 @@ pub struct Workspace {
     bottom_view: BottomView,
     detached: Option<WindowHandle<DetachedTerminal>>,
     search: Option<(Entity<SearchView>, Subscription)>,
+    /// Files in the order they were last in front, newest first.
+    recent_files: Vec<PathBuf>,
+    /// Back / Forward (Ctrl+Alt+Left / Right): places the caret jumped away from.
+    nav_back: Vec<(PathBuf, usize, usize)>,
+    nav_forward: Vec<(PathBuf, usize, usize)>,
     files: Arc<Vec<String>>,
     indexing: bool,
     toolchains: HashMap<LanguageId, Option<SharedString>>,
@@ -295,11 +300,13 @@ impl Workspace {
                 cx.notify();
             }
             PaneEvent::Changed => {
+                this.note_recent(cx);
                 this.probe_active_toolchain(cx);
                 this.git.update(cx, |_, cx| cx.notify());
                 cx.notify();
             }
             PaneEvent::OpenLocation(path, line, col) => this.open_file(path.clone(), Some((*line, *col)), window, cx),
+            PaneEvent::Jumped(path, row, col) => this.record_location((path.clone(), *row, *col)),
             PaneEvent::ApplyEdits(files) => this.apply_file_edits(files.clone(), cx),
             PaneEvent::Notify(msg) => this.notify_user(msg.clone(), false, cx),
             PaneEvent::PipInstall(package) => this.pip_install(package.clone(), window, cx),
@@ -392,6 +399,9 @@ impl Workspace {
             bottom_view: BottomView::Terminal,
             detached: None,
             search: None,
+            recent_files: Vec::new(),
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
             files: Arc::new(Vec::new()),
             indexing: true,
             toolchains: HashMap::new(),
@@ -1817,6 +1827,10 @@ impl Workspace {
     }
 
     pub fn open_file(&mut self, path: PathBuf, at: Option<(usize, usize)>, window: &mut Window, cx: &mut Context<Self>) {
+        // Back comes here again.
+        if let Some(here) = self.current_location(cx) {
+            self.record_location(here);
+        }
         if !path.exists() {
             self.notify_user(format!("File not found: {}", path.display()), true, cx);
             return;
@@ -2006,6 +2020,76 @@ impl Workspace {
         self.pane.update(cx, |p, cx| p.close_all(window, cx));
         cx.notify();
     }
+    /// The active editor's file and caret.
+    fn current_location(&self, cx: &App) -> Option<(PathBuf, usize, usize)> {
+        let editor = self.pane.read(cx).active_editor()?;
+        let e = editor.read(cx);
+        let (row, col) = e.caret_row_col();
+        Some((e.path.clone()?, row, col))
+    }
+
+    fn record_location(&mut self, loc: (PathBuf, usize, usize)) {
+        // The same line again (several jumps from one place) is one stop.
+        if self.nav_back.last().is_some_and(|(p, r, _)| *p == loc.0 && *r == loc.1) {
+            return;
+        }
+        self.nav_back.push(loc);
+        if self.nav_back.len() > 100 {
+            self.nav_back.remove(0);
+        }
+        self.nav_forward.clear();
+    }
+
+    fn note_recent(&mut self, cx: &App) {
+        let Some(path) = self.pane.read(cx).active_editor().and_then(|e| e.read(cx).path.clone()) else { return };
+        self.recent_files.retain(|p| *p != path);
+        self.recent_files.insert(0, path);
+        self.recent_files.truncate(50);
+    }
+
+    fn navigate(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, to) = if back { (&mut self.nav_back, &mut self.nav_forward) } else { (&mut self.nav_forward, &mut self.nav_back) };
+        let Some(target) = from.pop() else { return };
+        let here = {
+            let editor = self.pane.read(cx).active_editor();
+            editor.and_then(|e| {
+                let e = e.read(cx);
+                let (row, col) = e.caret_row_col();
+                Some((e.path.clone()?, row, col))
+            })
+        };
+        if let Some(here) = here {
+            to.push(here);
+        }
+        let (path, row, col) = target;
+        if path.exists() {
+            self.pane.update(cx, |p, cx| p.open(path, Some((row, col)), window, cx));
+        }
+    }
+
+    fn navigate_back(&mut self, _: &NavigateBack, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(true, window, cx);
+    }
+
+    fn navigate_forward(&mut self, _: &NavigateForward, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(false, window, cx);
+    }
+
+    /// Ctrl+E: the recently opened files (Search Everywhere's Recent mode).
+    fn recent_files_action(&mut self, _: &RecentFiles, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_some() {
+            return self.toggle_search(window, cx);
+        }
+        let root = self.root.clone();
+        let files: Vec<String> = self
+            .recent_files
+            .iter()
+            .filter(|p| p.exists())
+            .map(|p| p.strip_prefix(&root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| p.to_string_lossy().to_string()))
+            .collect();
+        self.open_search_view(cx.new(|cx| SearchView::recent(Arc::new(files), cx)), window, cx);
+    }
+
     fn find_in_files(&mut self, _: &FindInFiles, window: &mut Window, cx: &mut Context<Self>) {
         self.left = true;
         self.left_tab = LeftTab::Search;
@@ -2082,6 +2166,10 @@ impl Workspace {
         let symbols = self.pane.read(cx).active_editor().map(|e| e.read(cx).outline.clone()).unwrap_or_default();
         let files = self.files.clone();
         let view = cx.new(|cx| SearchView::new(files, symbols, cx));
+        self.open_search_view(view, window, cx);
+    }
+
+    fn open_search_view(&mut self, view: Entity<SearchView>, window: &mut Window, cx: &mut Context<Self>) {
         let sub = cx.subscribe_in(&view, window, |this, _, ev, window, cx| match ev {
             SearchEvent::Dismiss => {
                 this.search = None;
@@ -3462,6 +3550,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::close_all_tabs))
             .on_action(cx.listener(Self::find_in_files))
+            .on_action(cx.listener(Self::recent_files_action))
+            .on_action(cx.listener(Self::navigate_back))
+            .on_action(cx.listener(Self::navigate_forward))
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::search_action))
             .on_action(cx.listener(Self::run_action))

@@ -244,7 +244,7 @@ impl Editor {
         self.path.as_deref().map(path_to_uri)
     }
 
-    fn pos_params(&self, char_idx: usize) -> Option<Value> {
+    pub(super) fn pos_params(&self, char_idx: usize) -> Option<Value> {
         Some(json!({ "textDocument": { "uri": self.uri()? }, "position": char_to_position(self.buffer.rope(), char_idx) }))
     }
 

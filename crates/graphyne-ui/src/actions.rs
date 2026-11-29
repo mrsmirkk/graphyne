@@ -33,6 +33,9 @@ actions!(
         DebugStepInto,
         DebugStepOut,
         DebugStop,
+        RecentFiles,
+        NavigateBack,
+        NavigateForward,
     ]
 );
 
@@ -101,6 +104,13 @@ pub mod editor {
             FindReplace,
             FindNext,
             FindPrevious,
+            GoToLine,
+            RenameSymbol,
+            FindUsages,
+            ReformatCode,
+            SelectNextOccurrence,
+            UnselectOccurrence,
+            SelectAllOccurrences,
         ]
     );
 }

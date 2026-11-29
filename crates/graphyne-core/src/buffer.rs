@@ -302,7 +302,6 @@ impl Buffer {
             let recent = now.duration_since(last.at) < UNDO_GROUP_WINDOW;
             let op = &mut last.ops[0];
             let typing = removed.is_empty()
-                && op.removed.is_empty()
                 && text.chars().count() == 1
                 && !text.contains('\n')
                 && range.start == op.start + op.inserted.chars().count();
@@ -367,6 +366,57 @@ impl Buffer {
             self.redo.clear();
         }
         deltas
+    }
+
+    /// One character typed at several carets: like `edit_many`, but while the same carets go
+    /// on typing it continues the previous step, so one undo takes the word back everywhere.
+    pub fn type_many(&mut self, edits: Vec<(Range<usize>, String)>, sel_before: Selection, sel_after: Selection) -> Vec<EditDelta> {
+        let now = Instant::now();
+        if !self.continues_typing(&edits, now) {
+            let deltas = self.edit_many(edits, sel_before, sel_after);
+            if !deltas.is_empty() {
+                if let Some(last) = self.undo.last_mut() {
+                    last.at = now;
+                }
+            }
+            return deltas;
+        }
+        let mut edits = edits;
+        edits.sort_by(|a, b| b.0.start.cmp(&a.0.start));
+        let deltas: Vec<EditDelta> = edits.iter().map(|(range, text)| self.apply(range.clone(), text)).collect();
+        let last = self.undo.last_mut().expect("checked by continues_typing");
+        // Both the ops and the edits go from the highest offset down.
+        for (op, (_, text)) in last.ops.iter_mut().zip(&edits) {
+            op.inserted.push_str(text);
+        }
+        last.sel_after = sel_after;
+        last.at = now;
+        self.redo.clear();
+        deltas
+    }
+
+    /// Whether `edits` put one character right after each op of the last (recent) step.
+    fn continues_typing(&self, edits: &[(Range<usize>, String)], now: Instant) -> bool {
+        let Some(last) = self.undo.last() else { return false };
+        if now.duration_since(last.at) >= UNDO_GROUP_WINDOW || last.ops.len() != edits.len() {
+            return false;
+        }
+        let one_char = |t: &str| t.chars().count() == 1 && !t.contains(['\n', '\r']);
+        if !edits.iter().all(|(r, t)| r.is_empty() && one_char(t)) || last.ops.iter().any(|op| op.inserted.is_empty()) {
+            return false;
+        }
+        // Ops are stored highest first, their starts in the text before the step: walk them
+        // lowest first to find where each one's inserted text ends now.
+        let mut shift = 0isize;
+        let mut ends = Vec::with_capacity(last.ops.len());
+        for op in last.ops.iter().rev() {
+            let inserted = op.inserted.chars().count() as isize;
+            ends.push((op.start as isize + shift + inserted) as usize);
+            shift += inserted - op.removed.chars().count() as isize;
+        }
+        let mut starts: Vec<usize> = edits.iter().map(|(r, _)| r.start).collect();
+        starts.sort_unstable();
+        starts == ends
     }
 
     /// Replace the whole content (e.g. external reload). Clears history.
@@ -540,6 +590,34 @@ mod tests {
         assert_eq!(b.rope().to_string(), "fn main() {\n    Has\n}\n");
         b.redo();
         assert!(b.rope().to_string().starts_with("use std"));
+    }
+
+    #[test]
+    fn typing_at_several_carets_is_one_undo_step() {
+        // "let name = 1; f(name)" -> both `name`s selected and typed over with "id".
+        let mut b = Buffer::from_text("let name = 1; f(name)");
+        b.type_many(vec![(4..8, "i".into()), (16..20, "i".into())], Selection::new(16, 20), Selection::caret(14));
+        b.type_many(vec![(5..5, "d".into()), (14..14, "d".into())], Selection::caret(14), Selection::caret(16));
+        assert_eq!(b.rope().to_string(), "let id = 1; f(id)");
+        let (_, sel) = b.undo().unwrap();
+        assert_eq!(b.rope().to_string(), "let name = 1; f(name)");
+        assert_eq!(sel, Selection::new(16, 20));
+        b.redo();
+        assert_eq!(b.rope().to_string(), "let id = 1; f(id)");
+        // Elsewhere (not right after the carets) is a step of its own.
+        b.type_many(vec![(0..0, "x".into()), (3..3, "y".into())], Selection::caret(0), Selection::caret(1));
+        b.undo();
+        assert_eq!(b.rope().to_string(), "let id = 1; f(id)");
+    }
+
+    #[test]
+    fn typing_over_a_selection_undoes_at_once() {
+        let mut b = Buffer::from_text("a name");
+        b.edit(2..6, "i", Selection::new(2, 6), Selection::caret(3));
+        b.edit(3..3, "d", Selection::caret(3), Selection::caret(4));
+        assert_eq!(b.rope().to_string(), "a id");
+        b.undo();
+        assert_eq!(b.rope().to_string(), "a name");
     }
 
     #[test]

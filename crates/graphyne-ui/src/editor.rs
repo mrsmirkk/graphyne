@@ -32,6 +32,8 @@ use std::time::Duration;
 mod find;
 mod lsp;
 mod markdown;
+mod multicursor;
+mod navigate;
 
 use lsp::LspState;
 
@@ -59,6 +61,8 @@ pub enum EditorEvent {
     /// Code-action edits that touch other files.
     ApplyEdits(Vec<graphyne_lsp::model::FileEdits>),
     Notify(String),
+    /// The caret jumps away (Go to Line) from this (row, column): for Back / Forward.
+    Jumped(usize, usize),
     /// "Install package" quick fix: pip install this into the project's interpreter.
     PipInstall(String),
 }
@@ -117,6 +121,8 @@ pub struct Editor {
     pub language: LanguageId,
     pub buffer: Buffer,
     sel: Selection,
+    /// More carets besides `sel` (Alt+J, Alt+click); empty most of the time.
+    carets: Vec<Selection>,
     goal_col: Option<usize>,
     scroll_y: Pixels,
     scroll_x: Pixels,
@@ -147,6 +153,8 @@ pub struct Editor {
     diff_popup: Option<usize>,
     bp_edit: Option<BpEdit>,
     find_bar: Option<find::FindBar>,
+    prompt: Option<navigate::Prompt>,
+    usages: Option<navigate::UsagesPopup>,
     pub secrets: Arc<Vec<SecretFinding>>,
     expand_stack: Vec<Selection>,
     completion: Option<Completion>,
@@ -212,6 +220,9 @@ impl Editor {
             diff_popup: None,
             bp_edit: None,
             find_bar: None,
+            carets: Vec::new(),
+            prompt: None,
+            usages: None,
             secrets: Arc::new(Vec::new()),
             expand_stack: Vec::new(),
             completion: None,
@@ -308,6 +319,11 @@ impl Editor {
             let display = self.display_row(top.floor() as usize) as f32 + top.fract();
             self.scroll_y = px(display * theme::code_line_height());
         }
+    }
+
+    /// The caret's (row, column).
+    pub fn caret_row_col(&self) -> (usize, usize) {
+        self.buffer.row_col(self.sel.head)
     }
 
     pub fn go_to(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -597,6 +613,7 @@ impl Editor {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, new_sel: Selection, cx: &mut Context<Self>) {
+        self.carets.clear();
         self.shift_lsp_positions(range.start, range.len(), text.chars().count());
         self.lsp_record_changes(&[(range.clone(), text)]);
         let before = self.sel;
@@ -609,6 +626,14 @@ impl Editor {
 
     /// Several replacements as one undo step (completion + auto-import, code actions).
     fn apply_batch(&mut self, edits: Vec<(Range<usize>, String)>, sel: Selection, cx: &mut Context<Self>) {
+        self.apply_edits(edits, sel, false, cx);
+    }
+
+    /// `apply_batch`, or with `typing` one character at several carets, which goes on with
+    /// the previous undo step while the same carets type.
+    fn apply_edits(&mut self, edits: Vec<(Range<usize>, String)>, sel: Selection, typing: bool, cx: &mut Context<Self>) {
+        // Multi-caret edits set their carets again afterwards.
+        self.carets.clear();
         let mut ordered: Vec<&(Range<usize>, String)> = edits.iter().collect();
         ordered.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.end.cmp(&a.0.end)));
         for (r, t) in &ordered {
@@ -618,7 +643,7 @@ impl Editor {
         let changes: Vec<(Range<usize>, &str)> = ordered.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
         self.lsp_record_changes(&changes);
         let before = self.sel;
-        let deltas = self.buffer.edit_many(edits, before, sel);
+        let deltas = if typing { self.buffer.type_many(edits, before, sel) } else { self.buffer.edit_many(edits, before, sel) };
         self.lsp_recorded();
         let len = self.buffer.len_chars();
         self.sel = Selection::new(sel.anchor.min(len), sel.head.min(len));
@@ -642,6 +667,7 @@ impl Editor {
 
     fn set_selection(&mut self, sel: Selection, keep_goal: bool, cx: &mut Context<Self>) {
         self.sel = sel;
+        self.carets.clear();
         if !keep_goal {
             self.goal_col = None;
         }
@@ -712,16 +738,25 @@ impl Editor {
     // ----- actions: movement -----
 
     fn move_left(&mut self, _: &MoveLeft, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.carets.is_empty() {
+            return self.multi_move(multicursor::CaretMove::Left, cx);
+        }
         let r = self.sel.range();
         let pos = if r.is_empty() { r.start.saturating_sub(1) } else { r.start };
         self.move_to(pos, false, cx);
     }
     fn move_right(&mut self, _: &MoveRight, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.carets.is_empty() {
+            return self.multi_move(multicursor::CaretMove::Right, cx);
+        }
         let r = self.sel.range();
         let pos = if r.is_empty() { (r.end + 1).min(self.buffer.len_chars()) } else { r.end };
         self.move_to(pos, false, cx);
     }
     fn move_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.usages_key(navigate::UsagesKey::Up, cx) {
+            return;
+        }
         if self.lsp.actions.is_some() {
             self.move_action_selection(-1, cx);
             return;
@@ -734,6 +769,9 @@ impl Editor {
         self.vertical(-1, false, cx);
     }
     fn move_down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        if self.usages_key(navigate::UsagesKey::Down, cx) {
+            return;
+        }
         if self.lsp.actions.is_some() {
             self.move_action_selection(1, cx);
             return;
@@ -776,12 +814,18 @@ impl Editor {
         if col == indent { start } else { start + indent }
     }
     fn move_home(&mut self, _: &MoveHome, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.carets.is_empty() {
+            return self.multi_move(multicursor::CaretMove::Home, cx);
+        }
         self.move_to(self.smart_home(), false, cx);
     }
     fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
         self.move_to(self.smart_home(), true, cx);
     }
     fn move_end(&mut self, _: &MoveEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.carets.is_empty() {
+            return self.multi_move(multicursor::CaretMove::End, cx);
+        }
         let row = self.buffer.char_to_line(self.sel.head);
         self.move_to(self.buffer.char_at(row, usize::MAX), false, cx);
     }
@@ -826,6 +870,14 @@ impl Editor {
             cx.notify();
             return;
         }
+        if self.usages_key(navigate::UsagesKey::Close, cx) {
+            return;
+        }
+        if !self.carets.is_empty() {
+            self.carets.clear();
+            cx.notify();
+            return;
+        }
         if self.find_bar.is_some() {
             return self.close_find(window, cx);
         }
@@ -837,6 +889,9 @@ impl Editor {
     // ----- actions: editing -----
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.carets.is_empty() {
+            return self.multi_delete(true, cx);
+        }
         let r = self.sel.range();
         if !r.is_empty() {
             self.replace(r.clone(), "", Selection::caret(r.start), cx);
@@ -868,6 +923,9 @@ impl Editor {
     }
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.carets.is_empty() {
+            return self.multi_delete(false, cx);
+        }
         let r = self.sel.range();
         if !r.is_empty() {
             self.replace(r.clone(), "", Selection::caret(r.start), cx);
@@ -890,6 +948,9 @@ impl Editor {
     }
 
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
+        if self.usages_key(navigate::UsagesKey::Open, cx) {
+            return;
+        }
         if self.lsp.actions.is_some() {
             self.apply_selected_action(cx);
             return;
@@ -1562,6 +1623,8 @@ impl Editor {
         self.restore_top = None;
         window.focus(&self.focus_handle);
         self.completion = None;
+        self.usages = None;
+        self.prompt = None;
         self.lsp.hover = None;
         self.lsp.actions = None;
         if let Some(ix) = self.gutter_hunk_at(event.position) {
@@ -1589,6 +1652,10 @@ impl Editor {
         }
         let Some(pos) = self.hit_test(event.position) else { return };
         self.expand_stack.clear();
+        if event.modifiers.alt && !event.modifiers.shift && event.click_count == 1 {
+            return self.add_caret(pos, cx);
+        }
+        self.carets.clear();
         match event.click_count {
             2 => {
                 let w = self.buffer.word_range_at(pos);
@@ -2209,6 +2276,9 @@ struct PaintState {
     char_width: Pixels,
     cursor: Option<(usize, usize)>,
     selection: Range<usize>,
+    /// The other carets' selections and (row, column) heads.
+    extra_selections: Vec<Range<usize>>,
+    extra_cursors: Vec<(usize, usize)>,
     /// Find-bar matches on the visible rows (char range, current one).
     find: Vec<(Range<usize>, bool)>,
     focused: bool,
@@ -2515,6 +2585,8 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 char_width,
                 cursor: Some((cursor_row, cursor_col)),
                 selection: sel,
+                extra_selections: e.carets.iter().map(|s| s.range()).collect(),
+                extra_cursors: e.carets.iter().map(|s| e.buffer.row_col(s.head)).collect(),
                 find,
                 focused,
                 show_cursor: e.cursor_visible,
@@ -2575,21 +2647,24 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                         }
                     }
                 }
-                // Selection.
-                if !state.selection.is_empty() {
+                // Selections (every caret's).
+                for selection in std::iter::once(&state.selection).chain(state.extra_selections.iter()) {
+                    if selection.is_empty() {
+                        continue;
+                    }
                     for (ri, r) in state.rows.iter().enumerate() {
                         let RowKind::Line { line, col_to_byte, .. } = &r.kind else { continue };
                         let Some((line_start, line_len)) = row_spans[ri] else { continue };
-                        let s = state.selection.start.max(line_start);
-                        let en = state.selection.end.min(line_start + line_len + 1);
-                        if s >= en && !(state.selection.start <= line_start && state.selection.end > line_start + line_len) {
+                        let s = selection.start.max(line_start);
+                        let en = selection.end.min(line_start + line_len + 1);
+                        if s >= en && !(selection.start <= line_start && selection.end > line_start + line_len) {
                             continue;
                         }
                         let sc = s.saturating_sub(line_start).min(line_len);
                         let ec = en.saturating_sub(line_start).min(line_len);
                         let x0 = line.x_for_index(col_to_byte[sc.min(col_to_byte.len() - 1)]);
                         let mut x1 = line.x_for_index(col_to_byte[ec.min(col_to_byte.len() - 1)]);
-                        if state.selection.end > line_start + line_len {
+                        if selection.end > line_start + line_len {
                             x1 += state.char_width * 0.6;
                         }
                         if x1 > x0 {
@@ -2636,7 +2711,7 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 }
                 // Cursor.
                 if state.focused && state.show_cursor {
-                    if let Some((crow, ccol)) = state.cursor {
+                    for (crow, ccol) in state.cursor.into_iter().chain(state.extra_cursors.iter().copied()) {
                         for r in &state.rows {
                             if let RowKind::Line { row, line, col_to_byte, .. } = &r.kind {
                                 if *row == crow {
@@ -2984,6 +3059,8 @@ impl Render for Editor {
         let diff_popup = self.render_diff_popup(cx);
         let bp_editor = self.render_bp_editor(cx);
         let find_bar = self.render_find_bar(cx);
+        let prompt = self.render_prompt(cx);
+        let usages = self.render_usages(cx);
         let focused = self.focus_handle.is_focused(window);
         let hover = self.render_hover(cx);
         let signature = if focused { self.render_signature() } else { None };
@@ -3057,6 +3134,13 @@ impl Render for Editor {
             .on_action(cx.listener(Self::find_replace))
             .on_action(cx.listener(Self::find_next))
             .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(Self::go_to_line))
+            .on_action(cx.listener(Self::rename_symbol))
+            .on_action(cx.listener(Self::find_usages))
+            .on_action(cx.listener(Self::reformat_code))
+            .on_action(cx.listener(Self::select_next_occurrence))
+            .on_action(cx.listener(Self::unselect_occurrence))
+            .on_action(cx.listener(Self::select_all_occurrences))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -3068,6 +3152,8 @@ impl Render for Editor {
             .children(diff_popup)
             .children(bp_editor)
             .children(find_bar)
+            .children(prompt)
+            .children(usages)
             .children(hover)
             .children(signature)
             .children(actions)
@@ -3100,6 +3186,10 @@ impl EntityInputHandler for Editor {
     }
 
     fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        // Typed with several carets (no IME composition): the text goes to each.
+        if !self.carets.is_empty() && range_utf16.is_none() && self.marked_range.is_none() && !text.is_empty() {
+            return self.multi_insert(text, cx);
+        }
         let rope = self.buffer.rope();
         let range = range_utf16
             .map(|r| rope.utf16_cu_to_char(r.start)..rope.utf16_cu_to_char(r.end))

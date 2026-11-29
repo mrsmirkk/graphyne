@@ -62,6 +62,11 @@ fn edit(v: &Value) -> Option<Edit> {
     Some(Edit { range: range(&v["range"])?, new_text, cursor })
 }
 
+/// `TextEdit[] | null` (formatting responses).
+pub fn parse_text_edits(v: &Value) -> Vec<Edit> {
+    v.as_array().map(|a| a.iter().filter_map(edit).collect()).unwrap_or_default()
+}
+
 fn opt_string(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),

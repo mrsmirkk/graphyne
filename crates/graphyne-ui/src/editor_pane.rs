@@ -59,6 +59,8 @@ pub enum PaneEvent {
     OpenLocation(PathBuf, usize, usize),
     ApplyEdits(Vec<graphyne_lsp::model::FileEdits>),
     Notify(String),
+    /// An editor's caret jumped away from (path, row, column).
+    Jumped(PathBuf, usize, usize),
     PipInstall(String),
 }
 
@@ -424,12 +426,17 @@ impl EditorPane {
     fn new_editor(&mut self, path: PathBuf, buffer: graphyne_core::Buffer, cx: &mut Context<Self>) -> Entity<Editor> {
         let (root, store, debugger) = (self.root.clone(), self.lsp_store.clone(), self.debugger.clone());
         let editor = cx.new(|cx| Editor::new(Some(path), buffer, root, Some(store), debugger, cx));
-        self.subs.push(cx.subscribe(&editor, |_, _, ev, cx| match ev {
+        self.subs.push(cx.subscribe(&editor, |_, editor, ev, cx| match ev {
             EditorEvent::Saved => cx.emit(PaneEvent::Saved),
             EditorEvent::Edited => cx.emit(PaneEvent::Changed),
             EditorEvent::OpenLocation(p, l, c) => cx.emit(PaneEvent::OpenLocation(p.clone(), *l, *c)),
             EditorEvent::ApplyEdits(e) => cx.emit(PaneEvent::ApplyEdits(e.clone())),
             EditorEvent::Notify(m) => cx.emit(PaneEvent::Notify(m.clone())),
+            EditorEvent::Jumped(row, col) => {
+                if let Some(path) = editor.read(cx).path.clone() {
+                    cx.emit(PaneEvent::Jumped(path, *row, *col));
+                }
+            }
             EditorEvent::PipInstall(p) => cx.emit(PaneEvent::PipInstall(p.clone())),
         }));
         editor

@@ -105,6 +105,8 @@ pub struct SearchEverywhere {
     entries: Vec<Entry>,
     selected: usize,
     tab: Tab,
+    /// Ctrl+E: only the recently opened files, newest first.
+    recent: bool,
     scroll: UniformListScrollHandle,
     _sub: Subscription,
 }
@@ -134,9 +136,21 @@ impl SearchEverywhere {
             entries: Vec::new(),
             selected: 0,
             tab: Tab::All,
+            recent: false,
             scroll: UniformListScrollHandle::new(),
             _sub: sub,
         };
+        this.update_results(cx);
+        this
+    }
+
+    /// Recent Files (Ctrl+E): `files` newest first, the previous one selected, so Ctrl+E,
+    /// Enter goes back to it.
+    pub fn recent(files: Arc<Vec<String>>, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new(files, Arc::new(Vec::new()), cx);
+        this.recent = true;
+        this.tab = Tab::Files;
+        this.input.update(cx, |i, cx| i.set_placeholder("Recent files", cx));
         this.update_results(cx);
         this
     }
@@ -218,7 +232,8 @@ impl SearchEverywhere {
             }
         }
         self.entries = entries;
-        self.selected = 0;
+        // Recent files: the first one is the file in front; the one before it is the pick.
+        self.selected = if self.recent && q.is_empty() && self.entries.len() > 1 { 1 } else { 0 };
         cx.notify();
     }
 }
@@ -256,7 +271,8 @@ impl Render for SearchEverywhere {
                     .gap(px(2.))
                     .px(px(8.))
                     .pt(px(8.))
-                    .children(tabs.into_iter().map(|(t, label)| {
+                    .when(self.recent, |d| d.child(div().px(px(6.)).py(px(4.)).text_color(color(c::TEXT)).child("Recent Files")))
+                    .children(tabs.into_iter().filter(|_| !self.recent).map(|(t, label)| {
                         crate::components::header_tab(SharedString::from(format!("se-tab-{label}")), label, t == tab, true).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.tab = t;
@@ -265,7 +281,11 @@ impl Render for SearchEverywhere {
                         ))
                     }))
                     .child(div().flex_1())
-                    .child(div().text_size(px(11.5)).text_color(color(c::TEXT_DIM)).child("Double Shift")),
+                    .child(div().text_size(px(11.5)).text_color(color(c::TEXT_DIM)).child(if self.recent {
+                        crate::keymap::shortcut("recent_files", cx).unwrap_or_default()
+                    } else {
+                        "Double Shift".to_string()
+                    })),
             )
             .child(
                 div()

@@ -79,6 +79,13 @@ single portable `.exe`.
   TypeScript/TSX, Go, C, C++, C#, Java, Kotlin, PHP, Dart, Lua, Ruby, Scala, Swift, HTML, CSS,
   SQL, JSON, TOML, YAML, Bash — more through extensions.
 - **Code folding** from the syntax tree (gutter arrows, `Ctrl+-` / `Ctrl+=`), remembered per file.
+- **Find and replace in the file** (`Ctrl+F` / `Ctrl+H`): match case, whole words, regular
+  expressions with `$1` in the replacement; every match highlighted; replace all as one undo step.
+- **Several carets**: `Alt+J` adds the next occurrence, `Alt+Shift+J` drops it,
+  `Ctrl+Alt+Shift+J` selects them all, `Alt+click` adds a caret (or removes one); typing, `Backspace`, `Delete`,
+  `←` `→` `Home` `End` act on each.
+- **Go to Line** (`Ctrl+G`, `line:column`), **Recent Files** (`Ctrl+E`), **Back / Forward**
+  through the places you jumped from (`Ctrl+Alt+←` / `→` or `Alt+←` / `→`).
 - **Smart selection** (`Ctrl+W` / `Ctrl+Shift+W`), line duplicate / delete / move, toggle comment.
 - **Postfix templates**: type `expr.if`, `.for`, `.not`, `.sout` … and press `Tab`.
 - **"N usages"** above declarations, **Structure** panel, breadcrumbs in the status bar.
@@ -90,6 +97,9 @@ single portable `.exe`.
 - Diagnostics, completion with auto-import, documentation on hover (`Ctrl+Q`), go to definition
   (`Ctrl+B`, `F12`, `Ctrl+click`), parameter info (`Ctrl+P`), quick fixes with preview
   (`Alt+Enter`), inlay hints and usage counts, with incremental document sync.
+- **Rename** (`Shift+F6`) across the project, **Find Usages** (`Alt+F7`) as a list to jump through,
+  **Reformat Code** (`Ctrl+Alt+L`; with a selection, only that). Without a language server Rename
+  and Find Usages work within the open file.
 - Language servers are found on `PATH` automatically: `rust-analyzer`, `pyright` / `basedpyright` /
   `pylsp`, `gopls`, `clangd`, `vtsls` / `typescript-language-server`, `lua-language-server`,
   `dart language-server` and more. Without one, Graphyne still highlights and completes words from
@@ -313,7 +323,7 @@ single portable `.exe`.
     searchable list;
   - font sizes, usage / inlay hints, autosave and its delay, terminal shell, reopening projects on
     launch, Python project set-up;
-  - a **Keymap**: about 50 commands with their shortcuts, searchable by name or by keys. Click a
+  - a **Keymap**: about 65 commands with their shortcuts, searchable by name or by keys. Click a
     shortcut to record a new one, `+` adds another, `×` removes it. A shortcut another command
     already uses is flagged, with a button to take it away from there; changed commands can be
     reset one by one or all at once. Menus and the Welcome screen show the shortcuts you set.
@@ -367,6 +377,11 @@ Windows' order). `GRAPHYNE_STARTUP_TRACE=1` prints where start-up time goes.
 | Go to definition / documentation / parameters | `Ctrl+B`, `F12` / `Ctrl+Q` / `Ctrl+P` |
 | Quick fixes | `Alt+Enter` |
 | SQL console: run statement / selection | `Ctrl+Enter` |
+| Find / replace in the file, next / previous match | `Ctrl+F` / `Ctrl+H`, `F3` / `Shift+F3` |
+| Go to line, recent files | `Ctrl+G`, `Ctrl+E` |
+| Back / forward | `Ctrl+Alt+←` / `Ctrl+Alt+→` (also `Alt+←` / `Alt+→`) |
+| Rename, find usages, reformat code | `Shift+F6`, `Alt+F7`, `Ctrl+Alt+L` |
+| Add next occurrence / remove it / select all (several carets) | `Alt+J` / `Alt+Shift+J` / `Ctrl+Alt+Shift+J`; `Alt+click` adds a caret |
 | Extend / shrink selection | `Ctrl+W` / `Ctrl+Shift+W` |
 | Fold / unfold block (all: add `Shift`) | `Ctrl+-` / `Ctrl+=` |
 | Toggle comment, duplicate line, delete line | `Ctrl+/`, `Ctrl+D`, `Ctrl+Shift+K` |
@@ -375,6 +390,10 @@ Windows' order). `GRAPHYNE_STARTUP_TRACE=1` prints where start-up time goes.
 | Left / right panel | `Ctrl+1` / `Ctrl+Alt+B` |
 | Next / previous tab, close tab | `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+F4` |
 | Save / save as / save all | `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+Alt+S` |
+
+Another program can take a shortcut for the whole system (`Ctrl+Alt+L` often is, by screen
+lockers and chat apps); then it never reaches Graphyne. Give the command other keys in
+**Settings → Keymap**.
 
 ## Extensions
 
