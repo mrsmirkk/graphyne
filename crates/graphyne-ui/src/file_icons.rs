@@ -86,4 +86,29 @@ mod tests {
         assert!(FOLDER_NAMES.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(ICONS.windows(2).all(|w| w[0].0 < w[1].0));
     }
+
+    /// gpui rasterizes an `img()` SVG at its natural size (twice over for smooth scaling):
+    /// an icon drawn in a 3473-unit box without width / height became a 190 MB bitmap for a
+    /// 16 px row (any project with an .editorconfig).
+    #[test]
+    fn icons_have_a_small_natural_size() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/file-icons");
+        let size = regex::Regex::new(r#"\s(width|height)="([0-9.]+)(px)?""#).unwrap();
+        let view_box = regex::Regex::new(r#"\sviewBox="([^"]*)""#).unwrap();
+        let mut big = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "svg")) {
+            let text = std::fs::read_to_string(entry.path()).unwrap();
+            let tag = &text[text.find("<svg").unwrap()..];
+            let tag = &tag[..tag.find('>').unwrap()];
+            // The natural size: width / height, else the viewBox's.
+            let mut dims: Vec<f32> = size.captures_iter(tag).filter_map(|c| c[2].parse().ok()).collect();
+            if dims.len() < 2 {
+                dims = view_box.captures(tag).map(|c| c[1].split([' ', ',']).filter_map(|n| n.parse().ok()).skip(2).collect()).unwrap_or_default();
+            }
+            if dims.len() < 2 || dims.iter().any(|d| *d > 64.0) {
+                big.push(entry.file_name().to_string_lossy().to_string());
+            }
+        }
+        assert!(big.is_empty(), "icons with a big natural size: {big:?}");
+    }
 }

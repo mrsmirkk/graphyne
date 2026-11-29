@@ -13,6 +13,13 @@ pub struct RepoInfo {
 }
 
 /// Find the repository containing `path` and its current branch.
+/// Process-wide libgit2 settings; call once at start-up. Reads skip re-hashing every object
+/// (git itself checks hashes when it fetches, not on each read): the history of a big
+/// repository loads about 20 % faster.
+pub fn init() {
+    git2::opts::strict_hash_verification(false);
+}
+
 pub fn discover(path: &Path) -> Option<RepoInfo> {
     let repo = Repository::discover(path).ok()?;
     let root = repo.workdir()?.to_path_buf();
@@ -115,16 +122,36 @@ pub fn log(root: &Path, limit: usize) -> Result<Vec<CommitInfo>> {
     walk.set_sorting(Sort::TIME)?;
     let head = walk.push_head().is_ok();
     let heads = walk.push_glob("heads").is_ok();
-    let _ = walk.push_glob("remotes");
     if !head && !heads {
         return Ok(Vec::new()); // unborn branch
     }
-    // Map commit id -> branch / tag names.
+    // Remote branches: all of them in an ordinary repository. With hundreds (every
+    // contributor's branch in a big project) only each remote's default branch and the
+    // upstreams of local branches: else the history is nothing but other people's drafts.
+    let remote_branches = repo.references_glob("refs/remotes/*").map(|r| r.count()).unwrap_or(0);
+    if remote_branches <= MANY_REMOTE_BRANCHES {
+        let _ = walk.push_glob("remotes");
+    } else {
+        for remote in repo.remotes().iter().flat_map(|r| r.iter().flatten().map(str::to_string).collect::<Vec<_>>()) {
+            if let Ok(target) = repo.find_reference(&format!("refs/remotes/{remote}/HEAD")).and_then(|r| r.resolve()).and_then(|r| r.peel_to_commit()) {
+                let _ = walk.push(target.id());
+            }
+        }
+        for (branch, _) in repo.branches(Some(git2::BranchType::Local)).into_iter().flatten().flatten() {
+            if let Some(target) = branch.upstream().ok().and_then(|u| u.get().target()) {
+                let _ = walk.push(target);
+            }
+        }
+    }
+    // Map commit id -> branch / tag names. A branch names its commit directly; only tags
+    // (annotated ones point at a tag object) are peeled.
     let mut ref_names: std::collections::HashMap<git2::Oid, Vec<String>> = Default::default();
     if let Ok(refs) = repo.references() {
         for r in refs.flatten() {
-            if let (Some(name), Ok(target)) = (r.shorthand(), r.peel_to_commit()) {
-                ref_names.entry(target.id()).or_default().push(name.to_string());
+            let Some(name) = r.shorthand().map(str::to_string) else { continue };
+            let target = if r.is_tag() { r.peel_to_commit().ok().map(|c| c.id()) } else { r.target() };
+            if let Some(target) = target {
+                ref_names.entry(target).or_default().push(name);
             }
         }
     }
@@ -145,6 +172,9 @@ pub fn log(root: &Path, limit: usize) -> Result<Vec<CommitInfo>> {
     }
     Ok(children_first(out))
 }
+
+/// More remote branches than this and the history shows only the main ones (see [`log`]).
+const MANY_REMOTE_BRANCHES: usize = 100;
 
 /// Reorder `commits` (newest first) so that every commit comes before its parents, keeping
 /// the given order wherever it already does (Kahn's algorithm, earliest position first).

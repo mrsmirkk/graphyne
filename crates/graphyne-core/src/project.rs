@@ -34,30 +34,43 @@ pub fn read_dir_sorted(path: &Path) -> Vec<DirEntryInfo> {
 }
 
 /// `.gitignore`-aware walk of all project files. Returns paths relative to `root`
-/// using `/` separators (stable for fuzzy matching on every OS).
+/// using `/` separators (stable for fuzzy matching on every OS), sorted. Folders are read on
+/// several threads (a big repository's 20 000 files took a second on one).
 pub fn walk_project_files(root: &Path, limit: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let walker = ignore::WalkBuilder::new(root)
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let out: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let count = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+    ignore::WalkBuilder::new(root)
         .hidden(false)
         .git_ignore(true)
         .git_global(false)
         .parents(true)
+        .threads(threads)
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
             !(ALWAYS_HIDDEN.contains(&name.as_ref()) || (e.depth() > 0 && HEAVY_DIRS.contains(&name.as_ref())))
         })
-        .build();
-    for entry in walker.flatten() {
-        if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-            if let Ok(rel) = entry.path().strip_prefix(root) {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
-                if out.len() >= limit {
-                    break;
+        .build_parallel()
+        .run(|| {
+            Box::new(|entry| {
+                use ignore::WalkState;
+                let Ok(entry) = entry else { return WalkState::Continue };
+                if !entry.file_type().is_some_and(|t| t.is_file()) {
+                    return WalkState::Continue;
                 }
-            }
-        }
-    }
+                let Ok(rel) = entry.path().strip_prefix(root) else { return WalkState::Continue };
+                if count.fetch_add(1, Ordering::Relaxed) >= limit {
+                    return WalkState::Quit;
+                }
+                out.lock().unwrap_or_else(|e| e.into_inner()).push(rel.to_string_lossy().replace('\\', "/"));
+                WalkState::Continue
+            })
+        });
+    let mut out = out.into_inner().unwrap_or_else(|e| e.into_inner());
     out.sort();
+    out.truncate(limit);
     out
 }
 

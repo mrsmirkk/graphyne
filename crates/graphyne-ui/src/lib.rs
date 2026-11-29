@@ -53,6 +53,7 @@ pub fn run() {
     if graphyne_dap::bridge::serve_if_asked() {
         return;
     }
+    graphyne_git::init();
     let started = std::time::Instant::now();
     let trace = std::env::var_os("GRAPHYNE_STARTUP_TRACE").is_some();
     let mark = move |stage: &str| {

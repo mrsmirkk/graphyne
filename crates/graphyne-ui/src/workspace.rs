@@ -722,7 +722,15 @@ impl Workspace {
         }
         if !files.is_empty() {
             self.file_tree.update(cx, |t, cx| t.refresh(cx));
-            self.index_files(cx);
+            // Saving a file doesn't change the list of files: only a new, removed or renamed
+            // one (or a folder) walks the project again (a second on 20 000 files).
+            let list_changed = files.iter().any(|p| {
+                let rel = p.strip_prefix(&self.root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+                !(p.is_file() && self.files.binary_search_by(|f| f.as_str().cmp(rel.as_str())).is_ok())
+            });
+            if list_changed {
+                self.index_files(cx);
+            }
             let editors: Vec<_> = self.pane.read(cx).editors().cloned().collect();
             for e in editors {
                 let changed = e.read(cx).path.as_ref().is_some_and(|p| files.contains(p));

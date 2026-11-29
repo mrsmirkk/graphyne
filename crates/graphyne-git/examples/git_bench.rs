@@ -9,6 +9,7 @@ use std::time::Instant;
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(args.get(1).expect("usage: git_bench <repo> [file]"));
+    graphyne_git::init();
     let time = |label: &str, t: Instant| println!("{label:<28} {:>9.1} ms", t.elapsed().as_secs_f64() * 1000.0);
 
     let t = Instant::now();

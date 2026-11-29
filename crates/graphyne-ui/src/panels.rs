@@ -663,8 +663,6 @@ impl Render for HistoryPanel {
         let commits = self.commits.clone();
         let graph = self.graph.clone();
         let count = commits.len();
-        let lanes = graph.iter().map(|r| r.width).max().unwrap_or(1).clamp(1, MAX_LANES);
-        let graph_w = px(lanes as f32 * LANE_W + 2.);
         div()
             .size_full()
             .pt(px(4.))
@@ -677,6 +675,9 @@ impl Render for HistoryPanel {
                             let node_lane = row.lane.min(MAX_LANES - 1);
                             let node_color = LANE_COLORS[row.lane % LANE_COLORS.len()];
                             let merge = cm.parent_ids.len() > 1;
+                            // Each row's graph is as wide as its own lanes (as in IntelliJ): one
+                            // busy stretch of history doesn't push every message to the right.
+                            let graph_w = px(row.width.clamp(1, MAX_LANES) as f32 * LANE_W + 2.);
                             div()
                                 .id(ix)
                                 .flex()
@@ -720,6 +721,12 @@ impl Render for HistoryPanel {
                                                 .gap(px(6.))
                                                 .children(cm.refs.iter().take(3).map(|r| {
                                                     div()
+                                                        .flex_shrink()
+                                                        .min_w(px(24.))
+                                                        .max_w(px(140.))
+                                                        .whitespace_nowrap()
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
                                                         .px(px(5.))
                                                         .rounded(px(4.))
                                                         .bg(color_a(c::GREEN, 0.15))
@@ -731,6 +738,9 @@ impl Render for HistoryPanel {
                                         )
                                         .child(
                                             div()
+                                                .whitespace_nowrap()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
                                                 .text_size(px(11.5))
                                                 .text_color(color(c::TEXT_DIM))
                                                 .child(format!("{} · {} · {}", cm.short_id, cm.author, relative_time(cm.time))),
