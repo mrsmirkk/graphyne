@@ -2714,7 +2714,7 @@ dependencies = [
 
 [[package]]
 name = "graphyne"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "embed-resource",
  "graphyne-ui",
@@ -2723,7 +2723,7 @@ dependencies = [
 
 [[package]]
 name = "graphyne-core"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -2745,7 +2745,7 @@ dependencies = [
 
 [[package]]
 name = "graphyne-dap"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2761,7 +2761,7 @@ dependencies = [
 
 [[package]]
 name = "graphyne-db"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "flume 0.12.0",
  "graphyne-core",
@@ -2779,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "graphyne-git"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "anyhow",
  "git2",
@@ -2790,7 +2790,7 @@ dependencies = [
 
 [[package]]
 name = "graphyne-lsp"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -2805,7 +2805,7 @@ dependencies = [
 
 [[package]]
 name = "graphyne-lua"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "dirs 6.0.0",
  "flume 0.12.0",
@@ -2817,7 +2817,7 @@ dependencies = [
 
 [[package]]
 name = "graphyne-syntax"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "graphyne-core",
  "libloading",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "graphyne-terminal"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2864,7 +2864,7 @@ dependencies = [
 
 [[package]]
 name = "graphyne-ui"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "anyhow",
  "chrono",
