@@ -20,6 +20,7 @@ static ICONS: &[(&str, &[u8])] = icons![
     "error", "library", "structure", "shield", "terminal", "binary", "undo", "dot", "sparkle", "database",
     "bug", "pause", "resume", "step-over", "step-into", "step-out", "restart",
     "file-plus", "folder-plus", "pencil", "trash", "copy", "folder-open", "menu", "table", "eye", "key",
+    "arrow-down", "arrow-up",
 ];
 
 pub struct Assets;
@@ -103,6 +104,8 @@ pub enum Icon {
     Table,
     Eye,
     Key,
+    ArrowDown,
+    ArrowUp,
 }
 
 impl Icon {
@@ -173,6 +176,8 @@ impl Icon {
             Table => "icons/table.svg",
             Eye => "icons/eye.svg",
             Key => "icons/key.svg",
+            ArrowDown => "icons/arrow-down.svg",
+            ArrowUp => "icons/arrow-up.svg",
         }
     }
 }

@@ -29,6 +29,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod blame;
 mod find;
 mod lsp;
 mod markdown;
@@ -86,6 +87,8 @@ struct LayoutCache {
     bounds: Bounds<Pixels>,
     text_x: Pixels,
     gutter_width: Pixels,
+    /// The blame column at the gutter's left edge (0 when it is off).
+    blame_width: Pixels,
     line_height: Pixels,
     char_width: Pixels,
     rows: Vec<RowLayout>,
@@ -153,6 +156,8 @@ pub struct Editor {
     diff_popup: Option<usize>,
     bp_edit: Option<BpEdit>,
     find_bar: Option<find::FindBar>,
+    /// Git blame column ("Annotate with Git Blame").
+    blame: Option<blame::Blame>,
     prompt: Option<navigate::Prompt>,
     usages: Option<navigate::UsagesPopup>,
     pub secrets: Arc<Vec<SecretFinding>>,
@@ -220,6 +225,7 @@ impl Editor {
             diff_popup: None,
             bp_edit: None,
             find_bar: None,
+            blame: None,
             carets: Vec::new(),
             prompt: None,
             usages: None,
@@ -352,6 +358,7 @@ impl Editor {
                 this.buffer.replace_all(&text);
                 let v = this.buffer.version();
                 this.buffer.mark_saved(v);
+                this.refresh_blame(Duration::ZERO, cx);
                 this.sel = Selection::caret(this.sel.head.min(this.buffer.len_chars()));
                 this.tree = None;
                 this.lsp.hints = Arc::new(Vec::new());
@@ -596,6 +603,10 @@ impl Editor {
         }
         for d in deltas {
             self.shift_folds(d.start_point.row, d.old_end_point.row, d.new_end_point.row);
+            self.shift_blame(d.start_point.row, d.old_end_point.row, d.new_end_point.row);
+        }
+        if self.blame.is_some() {
+            self.refresh_blame(Duration::from_millis(700), cx);
         }
         self.after_lsp_edit(cx);
         if self.find_bar.is_some() {
@@ -1289,7 +1300,7 @@ impl Editor {
     /// Right click on the line-number area: edit that line's breakpoint.
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = self.layout.as_ref() else { return };
-        if event.position.x >= layout.bounds.left() + layout.gutter_width - px(16. + FOLD_W) {
+        if event.position.x >= layout.bounds.left() + layout.gutter_width - px(16. + FOLD_W) || event.position.x < layout.bounds.left() + layout.blame_width {
             return;
         }
         let row = layout.rows.iter().find_map(|r| match &r.kind {
@@ -1639,6 +1650,9 @@ impl Editor {
         }
         // Click on the line-number area toggles a breakpoint (JetBrains style).
         if let Some(layout) = self.layout.as_ref() {
+            if event.position.x < layout.bounds.left() + layout.blame_width {
+                return;
+            }
             if event.position.x < layout.bounds.left() + layout.gutter_width - px(16. + FOLD_W) {
                 let row = layout.rows.iter().find_map(|r| match &r.kind {
                     RowKind::Line { row, .. } if event.position.y >= r.y && event.position.y < r.y + layout.line_height => Some(*row),
@@ -1707,6 +1721,21 @@ impl Editor {
             if in_gutter != self.mouse_in_gutter {
                 self.mouse_in_gutter = in_gutter;
                 cx.notify();
+            }
+            let in_blame = event.position.x >= layout.bounds.left() && event.position.x < layout.bounds.left() + layout.blame_width;
+            let row = in_blame
+                .then(|| {
+                    layout.rows.iter().find_map(|r| match &r.kind {
+                        RowKind::Line { row, .. } if event.position.y >= r.y && event.position.y < r.y + layout.line_height => Some(*row),
+                        _ => None,
+                    })
+                })
+                .flatten();
+            if let Some(b) = self.blame.as_mut() {
+                if b.hover != row {
+                    b.hover = row;
+                    cx.notify();
+                }
             }
         }
         let Some((mode, anchor)) = self.drag else {
@@ -2270,6 +2299,9 @@ struct PaintState {
     /// Prepaint start, for `GRAPHYNE_FRAME_TRACE`.
     frame_start: std::time::Instant,
     rows: Vec<PaintRow>,
+    blame_width: Pixels,
+    /// (row, "author  date", changed in the last 30 days) for the visible lines.
+    blame_labels: Vec<(usize, SharedString, bool)>,
     gutter_width: Pixels,
     text_x: Pixels,
     line_height: Pixels,
@@ -2355,7 +2387,8 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                     .unwrap_or(exec.saturating_sub(30))
             });
             let digits = (e.buffer.len_lines().max(1) as f32).log10().floor() as usize + 1;
-            let gutter_width = px(18.) + char_width * digits.max(3) as f32 + px(22. + FOLD_W);
+            let blame_width = if e.blame.is_some() { char_width * blame::BLAME_CHARS as f32 + px(14.) } else { px(0.) };
+            let gutter_width = blame_width + px(18.) + char_width * digits.max(3) as f32 + px(22. + FOLD_W);
             let text_x = bounds.left() + gutter_width - e.scroll_x;
             let total_rows = e.total_display_rows();
             let first_display = (e.scroll_y / line_height).floor().max(0.) as usize;
@@ -2576,9 +2609,22 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 let top = bounds.top() + (bounds.size.height - thumb_h) * (e.scroll_y / (total_h - bounds.size.height).max(px(1.))).min(1.);
                 Bounds::new(point(bounds.right() - px(9.), top), size(px(6.), thumb_h))
             });
+            // Blame labels of the visible lines.
+            let blame_labels: Vec<(usize, SharedString, bool)> = match &e.blame {
+                Some(b) => {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                    rows.iter()
+                        .filter_map(|r| r.row)
+                        .filter_map(|row| b.lines.get(row).filter(|c| !c.is_uncommitted()).map(|c| (row, blame::label(c).into(), now - c.time < 30 * 86_400)))
+                        .collect()
+                }
+                None => Vec::new(),
+            };
             PaintState {
                 frame_start,
                 rows,
+                blame_width,
+                blame_labels,
                 gutter_width,
                 text_x,
                 line_height,
@@ -2731,7 +2777,13 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 // Gutter markers share one 12 px slot left of the line numbers:
                 // ● breakpoint, ● with "?" conditional, ◆ logpoint, ➜ execution point.
                 // Stopped on a breakpoint line: the marker stays and gets a white arrow inside.
-                let center = point(bounds.left() + px(11.), r.y + lh / 2.);
+                if let Some((_, label, recent)) = state.blame_labels.iter().find(|(r, _, _)| *r == row) {
+                    let col = if *recent { color(c::TEXT_MUTED) } else { color(c::TEXT_FAINT) };
+                    let run = TextRun { len: label.len(), font: state.number_runs_font.clone(), color: col, background_color: None, underline: None, strikethrough: None };
+                    let shaped = window.text_system().shape_line(label.clone(), num_size, &[run], None);
+                    let _ = shaped.paint(point(bounds.left() + px(6.), r.y + px(1.)), lh, window, cx);
+                }
+                let center = point(bounds.left() + state.blame_width + px(11.), r.y + lh / 2.);
                 let bp = state.breakpoints.iter().find(|(r, _)| *r == row).map(|(_, k)| *k);
                 let on_exec = state.exec_line == Some(row);
                 if let Some(kind) = bp {
@@ -2800,6 +2852,7 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                     bounds,
                     text_x: state.text_x,
                     gutter_width: state.gutter_width,
+                    blame_width: state.blame_width,
                     line_height: lh,
                     char_width: state.char_width,
                     rows,
@@ -3059,6 +3112,7 @@ impl Render for Editor {
         let diff_popup = self.render_diff_popup(cx);
         let bp_editor = self.render_bp_editor(cx);
         let find_bar = self.render_find_bar(cx);
+        let blame_hover = self.render_blame_hover();
         let prompt = self.render_prompt(cx);
         let usages = self.render_usages(cx);
         let focused = self.focus_handle.is_focused(window);
@@ -3141,6 +3195,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::select_next_occurrence))
             .on_action(cx.listener(Self::unselect_occurrence))
             .on_action(cx.listener(Self::select_all_occurrences))
+            .on_action(cx.listener(Self::toggle_blame_action))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -3152,6 +3207,7 @@ impl Render for Editor {
             .children(diff_popup)
             .children(bp_editor)
             .children(find_bar)
+            .children(blame_hover)
             .children(prompt)
             .children(usages)
             .children(hover)

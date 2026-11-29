@@ -36,6 +36,10 @@ actions!(
         RecentFiles,
         NavigateBack,
         NavigateForward,
+        GitPull,
+        GitPush,
+        GitFetch,
+        GitBranches,
     ]
 );
 
@@ -111,6 +115,7 @@ pub mod editor {
             SelectNextOccurrence,
             UnselectOccurrence,
             SelectAllOccurrences,
+            ToggleBlame,
         ]
     );
 }

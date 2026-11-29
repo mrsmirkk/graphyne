@@ -1,12 +1,13 @@
 [package]
 name = "graphyne-git"
-description = "Graphyne git engine on libgit2: branch, status, log, line diff, commit"
+description = "Graphyne git engine: libgit2 for status, log, diff and commit; the git program for remotes, branches and blame"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+graphyne-core.workspace = true
 log.workspace = true
 git2.workspace = true
 imara-diff.workspace = true

@@ -52,8 +52,8 @@ single portable `.exe`.
   failing in the terminal.
 - **Code insight in one click** — open a PHP, Ruby, C#, Java, Kotlin or Scala file without a
   language server and Graphyne offers to install one into its own folder.
-- **Git, the visual way** — branch graph, side-by-side diffs with word-level highlights, and
-  commits of selected changes only.
+- **Git, the visual way** — pull, push and branches from the title bar, a branch graph,
+  side-by-side diffs with word-level highlights, commits of selected changes only, blame.
 - **Databases built in** — SQLite, PostgreSQL and MySQL / MariaDB: a schema browser, an SQL
   console, a fast data grid with editing, export and CSV import, SSH tunnels; passwords stay in
   the Windows Credential Manager.
@@ -252,7 +252,19 @@ single portable `.exe`.
   (whatever is installed).
 
 ### Git
-- Branch, changed files and commit from the **Git** tab; **History** with a branch graph.
+- Changed files and commit from the **Git** tab (also **Commit and Push**); **History** with a
+  branch graph.
+- **Pull** (`Ctrl+T`), **Push** and **Fetch**. The title bar and the Git tab show how many
+  commits there are to push (`↑2`) and to pull (`↓1`). A branch pushed for the first time
+  starts tracking the remote one.
+- **Branches**: click the branch name in the title bar. Switch, create, delete (an unmerged branch
+  asks first), check out a remote branch; type to filter.
+- **Rollback**: right-click a changed file. Modified files go back to the last commit; new files
+  go to the Recycle Bin.
+- **Annotate with Git Blame** (Search Everywhere → "blame"): who last changed each line and
+  when, with the commit on hover.
+- Pull, push, branch switching, rollback and blame run your installed `git`: your credential
+  manager, SSH keys and hooks apply. Reading status and history and committing work without it.
 - **Side-by-side diff** with changed words highlighted and horizontal scrolling.
 - **Partial commits**: tick the blocks to include in the next commit.
 - Change markers in the gutter, with a popup to view or roll back a change.
@@ -381,6 +393,7 @@ Windows' order). `GRAPHYNE_STARTUP_TRACE=1` prints where start-up time goes.
 | Go to line, recent files | `Ctrl+G`, `Ctrl+E` |
 | Back / forward | `Ctrl+Alt+←` / `Ctrl+Alt+→` (also `Alt+←` / `Alt+→`) |
 | Rename, find usages, reformat code | `Shift+F6`, `Alt+F7`, `Ctrl+Alt+L` |
+| Git: pull | `Ctrl+T` (push, fetch, branches and blame: Search Everywhere, or bind them in Keymap) |
 | Add next occurrence / remove it / select all (several carets) | `Alt+J` / `Alt+Shift+J` / `Ctrl+Alt+Shift+J`; `Alt+click` adds a caret |
 | Extend / shrink selection | `Ctrl+W` / `Ctrl+Shift+W` |
 | Fold / unfold block (all: add `Shift`) | `Ctrl+-` / `Ctrl+=` |

@@ -27,7 +27,7 @@ macro_rules! cmd {
     };
 }
 
-pub static GROUPS: &[&str] = &["General", "Files and tabs", "Panels", "Run and debug", "Editor", "Terminal", "Database"];
+pub static GROUPS: &[&str] = &["General", "Files and tabs", "Panels", "Run and debug", "Editor", "Git", "Terminal", "Database"];
 
 pub static COMMANDS: &[Command] = &[
     cmd!("search_everywhere", "Search Everywhere (files, symbols, actions)", "General", "Workspace", ["mod-k", "mod-shift-o"], actions::SearchEverywhere),
@@ -93,6 +93,11 @@ pub static COMMANDS: &[Command] = &[
     cmd!("unfold", "Unfold", "Editor", "Editor", ["mod-="], editor::UnfoldRegion),
     cmd!("fold_all", "Fold All", "Editor", "Editor", ["mod-shift--", "mod-_"], editor::FoldAll),
     cmd!("unfold_all", "Unfold All", "Editor", "Editor", ["mod-shift-=", "mod-+"], editor::UnfoldAll),
+    cmd!("git_pull", "Pull (update the branch)", "Git", "Workspace", ["mod-t"], actions::GitPull),
+    cmd!("git_push", "Push", "Git", "Workspace", [], actions::GitPush),
+    cmd!("git_fetch", "Fetch", "Git", "Workspace", [], actions::GitFetch),
+    cmd!("git_branches", "Branches", "Git", "Workspace", [], actions::GitBranches),
+    cmd!("git_blame", "Annotate with Git Blame", "Git", "Editor", [], editor::ToggleBlame),
     cmd!("terminal_copy", "Copy", "Terminal", "Terminal", ["mod-shift-c"], terminal::Copy),
     cmd!("terminal_paste", "Paste", "Terminal", "Terminal", ["mod-shift-v", "shift-insert"], terminal::Paste),
     cmd!("sql_run", "Run Statement in SQL Console", "Database", "DbConsole", ["mod-enter"], crate::database::RunStatement),

@@ -1,8 +1,11 @@
-//! Graphyne git engine — direct libgit2 access, never shells out to `git`.
+//! Graphyne git engine. Reading (status, history, diffs) and committing go straight through
+//! libgit2; remotes, branch switching, rollback and blame run the user's `git` ([`cli`]).
 //! All functions block; call them from background executors.
 
+pub mod cli;
+
 use anyhow::{Context, Result, anyhow};
-use git2::{Repository, Sort, Status, StatusOptions};
+use git2::{BranchType, Repository, Sort, Status, StatusOptions};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +13,13 @@ use std::path::{Path, PathBuf};
 pub struct RepoInfo {
     pub root: PathBuf,
     pub branch: String,
+    /// The branch it pulls from and pushes to ("origin/main"), when it has one.
+    pub upstream: Option<String>,
+    /// Commits to push / to pull (against the upstream as last fetched).
+    pub ahead: usize,
+    pub behind: usize,
+    /// Where a branch without an upstream is pushed: "origin", else the only remote.
+    pub remote: Option<String>,
 }
 
 /// Find the repository containing `path` and its current branch.
@@ -33,7 +43,63 @@ pub fn discover(path: &Path) -> Option<RepoInfo> {
             .and_then(|r| r.symbolic_target().map(|t| t.trim_start_matches("refs/heads/").to_string()))
             .unwrap_or_else(|| "main".into()),
     };
-    Some(RepoInfo { root, branch })
+    let (upstream, ahead, behind) = tracking(&repo).unwrap_or((None, 0, 0));
+    let remotes: Vec<String> = repo.remotes().map(|r| r.iter().flatten().map(str::to_string).collect()).unwrap_or_default();
+    let remote = remotes.iter().find(|r| *r == "origin").or(remotes.first()).cloned();
+    Some(RepoInfo { root, branch, upstream, ahead, behind, remote })
+}
+
+/// The current branch's upstream and how far apart they are.
+fn tracking(repo: &Repository) -> Option<(Option<String>, usize, usize)> {
+    let head = repo.head().ok().filter(|h| h.is_branch())?;
+    let local = repo.find_branch(head.shorthand()?, BranchType::Local).ok()?;
+    let upstream = local.upstream().ok()?;
+    let name = upstream.name().ok()??.to_string();
+    let (ahead, behind) = repo.graph_ahead_behind(head.target()?, upstream.get().target()?).ok()?;
+    Some((Some(name), ahead, behind))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BranchInfo {
+    /// "main", or "origin/main" for a remote branch.
+    pub name: String,
+    pub remote: bool,
+    pub current: bool,
+    /// Local branches: what they track, and commits to push / pull.
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+/// Local branches (the current one first, then by name) and then remote ones by name.
+pub fn branches(root: &Path) -> Result<Vec<BranchInfo>> {
+    let repo = Repository::open(root)?;
+    let head = repo.head().ok().filter(|h| h.is_branch()).and_then(|h| h.shorthand().map(str::to_string));
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    for item in repo.branches(None)? {
+        let (branch, kind) = item?;
+        let Some(name) = branch.name().ok().flatten().map(str::to_string) else { continue };
+        if kind == BranchType::Remote {
+            // "origin/HEAD" only points at the remote's default branch.
+            if !name.ends_with("/HEAD") {
+                remote.push(BranchInfo { name, remote: true, current: false, upstream: None, ahead: 0, behind: 0 });
+            }
+            continue;
+        }
+        let up = branch.upstream().ok();
+        let upstream = up.as_ref().and_then(|u| u.name().ok().flatten().map(str::to_string));
+        let (ahead, behind) = match (branch.get().target(), up.as_ref().and_then(|u| u.get().target())) {
+            (Some(a), Some(b)) => repo.graph_ahead_behind(a, b).unwrap_or((0, 0)),
+            _ => (0, 0),
+        };
+        let current = head.as_deref() == Some(name.as_str());
+        local.push(BranchInfo { name, remote: false, current, upstream, ahead, behind });
+    }
+    local.sort_by(|a, b| b.current.cmp(&a.current).then_with(|| a.name.cmp(&b.name)));
+    remote.sort_by(|a, b| a.name.cmp(&b.name));
+    local.extend(remote);
+    Ok(local)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

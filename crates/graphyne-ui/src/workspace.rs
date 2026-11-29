@@ -12,7 +12,8 @@ use crate::components::{header_tab, icon, icon_button, island, island_header, li
 use crate::database::{ConnectionForm, DatabasePanel, DbPanelEvent, DbStore, Engine, FormEvent};
 use crate::editor_pane::{EditorPane, PaneEvent, PaneItem};
 use crate::file_tree::{FileTree, FileTreeEvent};
-use crate::panels::{FindPanel, GitPanel, HistoryPanel, PanelEvent};
+use crate::git_branches::{BranchesEvent, BranchesPopup};
+use crate::panels::{FindPanel, GitOp, GitPanel, HistoryPanel, PanelEvent};
 use crate::search_everywhere::{IdeAction, SearchEverywhere as SearchView, SearchEvent, SearchItem};
 use crate::terminal_view::{DetachedTerminal, TerminalPanel, TerminalPanelEvent};
 use crate::theme::{self, c, color, color_a};
@@ -137,6 +138,8 @@ pub struct Workspace {
     bottom_view: BottomView,
     detached: Option<WindowHandle<DetachedTerminal>>,
     search: Option<(Entity<SearchView>, Subscription)>,
+    /// The branch popup under the title bar.
+    branches: Option<(Entity<BranchesPopup>, Subscription)>,
     /// Files in the order they were last in front, newest first.
     recent_files: Vec<PathBuf>,
     /// Back / Forward (Ctrl+Alt+Left / Right): places the caret jumped away from.
@@ -289,11 +292,26 @@ impl Workspace {
                 this.branch = branch.clone().map(SharedString::from);
                 let map = map.clone();
                 this.file_tree.update(cx, |t, cx| t.set_git_status(map, cx));
+                let editors: Vec<_> = this.pane.read(cx).editors().cloned().collect();
+                for e in editors {
+                    e.update(cx, |e, cx| e.git_changed(cx));
+                }
                 cx.notify();
             }
+            PanelEvent::Notify(text, error) => {
+                this.notify_user(text.clone(), *error, cx);
+                if *error {
+                    this.show_notifications = true;
+                    this.unread = false;
+                }
+            }
+            PanelEvent::ShowBranches => this.toggle_branches(window, cx),
+            PanelEvent::GitOpDone => this.history.update(cx, |h, cx| h.refresh(cx)),
         };
         subs.push(cx.subscribe_in(&find, window, move |this, _, ev, window, cx| panel_handler(this, ev, window, cx)));
         subs.push(cx.subscribe_in(&git, window, move |this, _, ev, window, cx| panel_handler(this, ev, window, cx)));
+        // The title bar shows the branch's push / pull counts and the running Git command.
+        subs.push(cx.observe(&git, |_, _, cx| cx.notify()));
         subs.push(cx.subscribe_in(&pane, window, |this, _, ev, window, cx| match ev {
             PaneEvent::Saved => {
                 this.git.update(cx, |g, cx| g.refresh(cx));
@@ -399,6 +417,7 @@ impl Workspace {
             bottom_view: BottomView::Terminal,
             detached: None,
             search: None,
+            branches: None,
             recent_files: Vec::new(),
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
@@ -2076,6 +2095,51 @@ impl Workspace {
     }
 
     /// Ctrl+E: the recently opened files (Search Everywhere's Recent mode).
+    fn toggle_branches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.branches.take().is_some() {
+            self.git.update(cx, |g, cx| {
+                g.confirm_delete = None;
+                cx.notify();
+            });
+            self.pane.read(cx).focus_active(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.git.read(cx).info.is_none() {
+            self.notify_user("This folder is not a Git repository", true, cx);
+            return;
+        }
+        self.menu = None;
+        let git = self.git.clone();
+        let popup = cx.new(|cx| BranchesPopup::new(git, cx));
+        let sub = cx.subscribe_in(&popup, window, |this, _, ev, window, cx| match ev {
+            BranchesEvent::Dismiss => {
+                if this.branches.is_some() {
+                    this.toggle_branches(window, cx);
+                }
+            }
+        });
+        window.focus(&popup.focus_handle(cx));
+        self.branches = Some((popup, sub));
+        cx.notify();
+    }
+
+    fn git_pull(&mut self, _: &GitPull, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.run_op(GitOp::Pull, cx));
+    }
+
+    fn git_push(&mut self, _: &GitPush, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.run_op(GitOp::Push, cx));
+    }
+
+    fn git_fetch(&mut self, _: &GitFetch, _: &mut Window, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| g.run_op(GitOp::Fetch, cx));
+    }
+
+    fn git_branches(&mut self, _: &GitBranches, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_branches(window, cx);
+    }
+
     fn recent_files_action(&mut self, _: &RecentFiles, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.is_some() {
             return self.toggle_search(window, cx);
@@ -2230,6 +2294,17 @@ impl Workspace {
             IdeAction::History => {
                 self.left = true;
                 self.left_tab = LeftTab::History;
+            }
+            IdeAction::GitPull => self.git.update(cx, |g, cx| g.run_op(GitOp::Pull, cx)),
+            IdeAction::GitPush => self.git.update(cx, |g, cx| g.run_op(GitOp::Push, cx)),
+            IdeAction::GitFetch => self.git.update(cx, |g, cx| g.run_op(GitOp::Fetch, cx)),
+            IdeAction::GitBranches => self.toggle_branches(window, cx),
+            IdeAction::GitBlame => {
+                if let Some(editor) = self.pane.read(cx).active_editor() {
+                    editor.update(cx, |e, cx| e.toggle_blame(cx));
+                } else {
+                    self.notify_user("Open a file to see who changed its lines", false, cx);
+                }
             }
             IdeAction::OpenFolder => crate::prompt_open_folder(cx),
             IdeAction::CloseProject => self.close_project(window, cx),
@@ -2558,6 +2633,9 @@ impl Workspace {
             );
 
         let branch = self.branch.clone();
+        let git_state = self.git.read(cx);
+        let git_op = git_state.op.clone();
+        let (ahead, behind) = git_state.info.as_ref().map(|i| (i.ahead, i.behind)).unwrap_or((0, 0));
         let center = div()
             .flex()
             .flex_none()
@@ -2579,9 +2657,13 @@ impl Workspace {
                         .text_color(color(c::TEXT_MUTED))
                         .hover(|s| s.bg(color(c::HOVER)))
                         .cursor_pointer()
-                        .on_click(cx.listener(|this, _, window, cx| this.run_ide_action(IdeAction::GitPanel, window, cx)))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_branches(window, cx)))
+                        .tooltip(tooltip("Branches: switch, create, pull, push", None))
                         .child(icon(Icon::Branch, 14., color(c::TEXT_MUTED)))
-                        .child(b),
+                        .child(b)
+                        .when_some(git_op, |d, op| d.child(div().text_size(px(11.5)).text_color(color(c::TEXT_DIM)).child(op)))
+                        .when(ahead > 0, |d| d.child(div().text_size(px(11.5)).text_color(color(c::ACCENT)).child(format!("↑{ahead}"))))
+                        .when(behind > 0, |d| d.child(div().text_size(px(11.5)).text_color(color(c::ACCENT)).child(format!("↓{behind}")))),
                 )
             });
 
@@ -3553,6 +3635,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::recent_files_action))
             .on_action(cx.listener(Self::navigate_back))
             .on_action(cx.listener(Self::navigate_forward))
+            .on_action(cx.listener(Self::git_pull))
+            .on_action(cx.listener(Self::git_push))
+            .on_action(cx.listener(Self::git_fetch))
+            .on_action(cx.listener(Self::git_branches))
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::search_action))
             .on_action(cx.listener(Self::run_action))
@@ -3572,6 +3658,9 @@ impl Render for Workspace {
             .child(islands)
             .child(status)
             .children(search_overlay)
+            .when_some(self.branches.as_ref().map(|(p, _)| p.clone()), |d, popup| {
+                d.child(div().absolute().top(px(theme::TITLE_BAR_HEIGHT - 2.)).left_0().right_0().flex().justify_center().child(popup))
+            })
             .children(requirements_ask)
             .children(pip_offer)
             .children(python_offer)

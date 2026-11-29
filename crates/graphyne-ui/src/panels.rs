@@ -1,15 +1,18 @@
-//! Left-island tool tabs: Search (find in files), Git (changes + commit with Secrets Guard),
-//! History (commit log).
+//! Left-island tool tabs: Search (find in files), Git (changes + commit with Secrets Guard,
+//! pull / push, rollback), History (commit log).
 
 use crate::assets::Icon;
 use crate::components::{icon, small_icon_button, tooltip};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{self, c, color, color_a};
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, PathBuilder, SharedString, Subscription, Task, WeakEntity, Window, canvas, div, point, px, uniform_list};
+use gpui::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, SharedString, Subscription, Task, WeakEntity, Window, anchored, canvas,
+    deferred, div, point, px, uniform_list,
+};
 use graphyne_core::project::SearchHit;
 use graphyne_core::secrets::SecretFinding;
-use graphyne_git::{ChangeKind, CommitInfo, EdgePart, FileChange, GraphRow};
+use graphyne_git::{ChangeKind, CommitInfo, EdgePart, FileChange, GraphRow, RepoInfo};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -20,6 +23,51 @@ pub enum PanelEvent {
     /// Show the side-by-side diff of a changed file.
     OpenDiff(PathBuf),
     GitChanged(HashMap<String, ChangeKind>, Option<String>),
+    /// A message for the notifications (an error opens them).
+    Notify(String, bool),
+    /// The branch name in the Git tab was clicked.
+    ShowBranches,
+    /// A [`GitOp`] finished (the branch list may have changed).
+    GitOpDone,
+}
+
+/// A Git command run in the background, one at a time.
+#[derive(Clone, Debug)]
+pub enum GitOp {
+    Fetch,
+    Pull,
+    Push,
+    Switch { name: String, remote: bool },
+    NewBranch(String),
+    DeleteBranch { name: String, force: bool },
+    Rollback(Vec<(String, ChangeKind)>),
+}
+
+impl GitOp {
+    fn progress(&self) -> String {
+        match self {
+            GitOp::Fetch => "Fetching…".into(),
+            GitOp::Pull => "Pulling…".into(),
+            GitOp::Push => "Pushing…".into(),
+            GitOp::Switch { name, .. } => format!("Switching to {name}…"),
+            GitOp::NewBranch(name) => format!("Creating {}…", name.trim()),
+            GitOp::DeleteBranch { name, .. } => format!("Deleting {name}…"),
+            GitOp::Rollback(_) => "Rolling back…".into(),
+        }
+    }
+
+    /// Git rewrites files: the editors' unsaved text has to reach disk first.
+    fn touches_files(&self) -> bool {
+        matches!(self, GitOp::Pull | GitOp::Switch { .. } | GitOp::Rollback(_))
+    }
+
+    fn needs_remote(&self) -> bool {
+        matches!(self, GitOp::Fetch | GitOp::Pull | GitOp::Push)
+    }
+}
+
+fn plural(n: usize, what: &str) -> String {
+    if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
 }
 
 fn search_field(input: &Entity<TextInput>) -> gpui::Div {
@@ -168,6 +216,16 @@ pub struct GitPanel {
     root: PathBuf,
     repo_root: Option<PathBuf>,
     pub branch: Option<String>,
+    /// Upstream, commits to push / pull, the default remote.
+    pub info: Option<RepoInfo>,
+    /// The Git command running now ("Pushing…").
+    pub op: Option<SharedString>,
+    /// A branch `git branch -d` refused (its commits are nowhere else): delete anyway?
+    pub confirm_delete: Option<String>,
+    /// Files to roll back once the user confirms.
+    confirm_rollback: Option<Vec<(String, ChangeKind)>>,
+    /// Right-click menu of a changed file: its index and where.
+    row_menu: Option<(usize, Point<Pixels>)>,
     changes: Vec<FileChange>,
     unchecked: HashSet<String>,
     message: Entity<TextInput>,
@@ -194,13 +252,18 @@ impl GitPanel {
         let message = cx.new(|cx| TextInput::new("Commit message", cx));
         let sub = cx.subscribe(&message, |this, _, ev, cx| {
             if let TextInputEvent::Submit = ev {
-                this.commit(false, cx);
+                this.commit(false, false, cx);
             }
         });
         let mut panel = Self {
             root,
             repo_root: None,
             branch: None,
+            info: None,
+            op: None,
+            confirm_delete: None,
+            confirm_rollback: None,
+            row_menu: None,
             changes: Vec::new(),
             unchecked: HashSet::new(),
             message,
@@ -229,14 +292,16 @@ impl GitPanel {
                 match result {
                     Some((info, changes)) => {
                         let map = changes.iter().map(|c| (c.rel_path.clone(), c.kind)).collect();
-                        this.repo_root = Some(info.root);
+                        this.repo_root = Some(info.root.clone());
                         this.branch = Some(info.branch.clone());
+                        this.info = Some(info.clone());
                         this.changes = changes;
                         cx.emit(PanelEvent::GitChanged(map, Some(info.branch)));
                     }
                     None => {
                         this.repo_root = None;
                         this.branch = None;
+                        this.info = None;
                         this.changes.clear();
                         cx.emit(PanelEvent::GitChanged(HashMap::new(), None));
                     }
@@ -248,7 +313,192 @@ impl GitPanel {
         .detach();
     }
 
-    fn commit(&mut self, force: bool, cx: &mut Context<Self>) {
+    /// Run a Git command in the background; the result goes to the status line and, for
+    /// errors and remote commands, to the notifications.
+    pub fn run_op(&mut self, op: GitOp, cx: &mut Context<Self>) {
+        let Some(info) = self.info.clone() else {
+            cx.emit(PanelEvent::Notify("This folder is not a Git repository".into(), true));
+            return;
+        };
+        if self.op.is_some() {
+            cx.emit(PanelEvent::Notify("Wait for the running Git command to finish".into(), false));
+            return;
+        }
+        if op.needs_remote() && info.remote.is_none() {
+            cx.emit(PanelEvent::Notify("This repository has no remote to pull from or push to (git remote add origin <url>)".into(), true));
+            return;
+        }
+        let saves = if op.touches_files() { self.pane.as_ref().and_then(|p| p.update(cx, |p, cx| p.save_all(cx)).ok()).unwrap_or_default() } else { Vec::new() };
+        self.op = Some(op.progress().into());
+        self.confirm_delete = None;
+        self.confirm_rollback = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            for save in saves {
+                save.await;
+            }
+            let job = op.clone();
+            let result = cx
+                .background_spawn(async move {
+                    use graphyne_git::cli;
+                    let root = info.root.clone();
+                    match job {
+                        GitOp::Fetch => cli::fetch(&root),
+                        GitOp::Pull => cli::pull(&root),
+                        GitOp::Push => cli::push(&root, info.upstream.is_some(), info.remote.as_deref().unwrap_or("origin")),
+                        GitOp::Switch { name, remote } => cli::switch(&root, &name, remote)
+                            .map(|_| format!("Switched to {}", if remote { name.split_once('/').map(|(_, b)| b).unwrap_or(&name) } else { &name })),
+                        GitOp::NewBranch(name) => cli::create_branch(&root, &name).map(|_| format!("Created branch {}", name.trim())),
+                        GitOp::DeleteBranch { name, force } => cli::delete_branch(&root, &name, force).map(|_| format!("Deleted branch {name}")),
+                        GitOp::Rollback(files) => cli::rollback(&root, &files).map(|_| format!("Rolled back {}", plural(files.len(), "file"))),
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.op = None;
+                match result {
+                    Ok(msg) => {
+                        if op.needs_remote() {
+                            cx.emit(PanelEvent::Notify(msg.clone(), false));
+                        }
+                        this.status = Some((msg.into(), false));
+                    }
+                    Err(e) => match op {
+                        GitOp::DeleteBranch { name, force: false } if graphyne_git::cli::is_not_merged(&e) => this.confirm_delete = Some(name),
+                        _ => {
+                            let msg = format!("{e:#}");
+                            this.status = Some((msg.clone().into(), true));
+                            cx.emit(PanelEvent::Notify(msg, true));
+                        }
+                    },
+                }
+                this.refresh(cx);
+                cx.emit(PanelEvent::GitOpDone);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn ask_rollback(&mut self, files: Vec<(String, ChangeKind)>, cx: &mut Context<Self>) {
+        self.row_menu = None;
+        self.confirm_rollback = (!files.is_empty()).then_some(files);
+        cx.notify();
+    }
+
+    fn render_row_menu(&self, ix: usize, position: Point<Pixels>, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let ch = self.changes.get(ix)?;
+        let root = self.repo_root.clone()?;
+        let path = root.join(&ch.rel_path);
+        let this_file = vec![(ch.rel_path.clone(), ch.kind)];
+        let checked: Vec<(String, ChangeKind)> = self.changes.iter().filter(|c| !self.unchecked.contains(&c.rel_path)).map(|c| (c.rel_path.clone(), c.kind)).collect();
+        let item = |id: &'static str, label: String, ic: Icon| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(c::HOVER)))
+                .child(icon(ic, 14., color(c::TEXT_MUTED)))
+                .child(div().flex_1().text_color(color(c::TEXT)).child(label))
+        };
+        let menu = div()
+            .id("git-row-menu")
+            .occlude()
+            .w(px(250.))
+            .p(px(5.))
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(color(c::POPUP))
+            .border_1()
+            .border_color(color(c::POPUP_BORDER))
+            .shadow_lg()
+            .font_family(theme::fonts().ui)
+            .text_size(px(theme::UI_TEXT))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.row_menu = None;
+                cx.notify();
+            }))
+            .child(item("git-row-diff", "Show Diff".into(), Icon::Eye).on_click(cx.listener(move |this, _, _, cx| {
+                this.row_menu = None;
+                cx.emit(PanelEvent::OpenDiff(path.clone()));
+                cx.notify();
+            })))
+            .child(item("git-row-rollback", "Rollback…".into(), Icon::Undo).on_click(cx.listener(move |this, _, _, cx| this.ask_rollback(this_file.clone(), cx))))
+            .when(checked.len() > 1, |d| {
+                let n = checked.len();
+                d.child(item("git-row-rollback-checked", format!("Rollback {n} Checked Files…"), Icon::Undo).on_click(cx.listener(move |this, _, _, cx| this.ask_rollback(checked.clone(), cx))))
+            });
+        Some(deferred(anchored().position(position).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2))
+    }
+
+    fn render_rollback_confirm(&self, files: &[(String, ChangeKind)], cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let new_files = files.iter().filter(|(_, k)| matches!(k, ChangeKind::Untracked | ChangeKind::Added)).count();
+        let (title, detail) = match files {
+            [(rel, kind)] => {
+                let name = rel.rsplit('/').next().unwrap_or(rel);
+                if matches!(kind, ChangeKind::Untracked | ChangeKind::Added) {
+                    (format!("Roll back {name}?"), "It is a new file: it will go to the Recycle Bin.".to_string())
+                } else {
+                    (format!("Roll back {name}?"), "Your changes to it will be lost: it goes back to the last commit.".to_string())
+                }
+            }
+            _ if new_files > 0 => (
+                format!("Roll back {}?", plural(files.len(), "file")),
+                format!("Your changes will be lost; {} to the Recycle Bin.", if new_files == 1 { "the new file goes".to_string() } else { format!("{new_files} new files go") }),
+            ),
+            _ => (format!("Roll back {}?", plural(files.len(), "file")), "Your changes to them will be lost: they go back to the last commit.".to_string()),
+        };
+        let files = files.to_vec();
+        let button = |id: &'static str, label: &'static str, danger: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .px(px(12.))
+                .rounded(px(6.))
+                .border_1()
+                .cursor_pointer()
+                .text_size(px(theme::UI_SMALL))
+                .when(danger, |d| d.bg(color(c::RED)).border_color(color(c::RED)).text_color(color(0xFFFFFF)).hover(|s| s.bg(color_a(c::RED, 0.85))))
+                .when(!danger, |d| d.border_color(color(c::POPUP_BORDER)).text_color(color(c::TEXT)).hover(|s| s.bg(color(c::HOVER))))
+                .child(label)
+        };
+        div()
+            .mx(px(8.))
+            .mb(px(6.))
+            .p(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .rounded(px(6.))
+            .bg(color_a(c::RED, 0.06))
+            .border_1()
+            .border_color(color_a(c::RED, 0.3))
+            .text_size(px(theme::UI_SMALL))
+            .child(div().text_color(color(c::TEXT)).font_weight(gpui::FontWeight::MEDIUM).child(title))
+            .child(div().text_color(color(c::TEXT_MUTED)).child(detail))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .pt(px(2.))
+                    .child(button("git-rollback-yes", "Roll back", true).on_click(cx.listener(move |this, _, _, cx| this.run_op(GitOp::Rollback(files.clone()), cx))))
+                    .child(button("git-rollback-no", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_rollback = None;
+                        cx.notify();
+                    }))),
+            )
+    }
+
+    fn commit(&mut self, force: bool, push: bool, cx: &mut Context<Self>) {
         let Some(repo_root) = self.repo_root.clone() else { return };
         if self.busy {
             return;
@@ -361,6 +611,9 @@ impl GitPanel {
                     Ok(id) => {
                         this.status = Some((format!("Committed {id}").into(), false));
                         this.message.update(cx, |m, cx| m.set_text("", cx));
+                        if push {
+                            this.run_op(GitOp::Push, cx);
+                        }
                     }
                     Err(e) => this.status = Some((format!("{e:#}").into(), true)),
                 }
@@ -421,6 +674,10 @@ impl Render for GitPanel {
                     .hover(|s| s.bg(color(c::HOVER)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::OpenDiff(path.clone()))))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.row_menu = Some((ix, ev.position));
+                        cx.notify();
+                    }))
                     .child(
                         div()
                             .id(("check", ix))
@@ -453,6 +710,40 @@ impl Render for GitPanel {
             );
         }
         let blocked = self.blocked.clone();
+        let info = self.info.clone();
+        let has_remote = info.as_ref().is_some_and(|i| i.remote.is_some());
+        let (ahead, behind) = info.as_ref().map(|i| (i.ahead, i.behind)).unwrap_or((0, 0));
+        let upstream = info.as_ref().and_then(|i| i.upstream.clone());
+        let remote = info.as_ref().and_then(|i| i.remote.clone()).unwrap_or_default();
+        let branch_name = self.branch.clone().unwrap_or_default();
+        let count_button = |id: &'static str, ic: Icon, count: usize| {
+            let tint = if count > 0 { color(c::TEXT) } else { color(c::TEXT_MUTED) };
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .h(px(22.))
+                .px(px(4.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(c::HOVER)))
+                .active(|s| s.bg(color(c::PRESSED)))
+                .child(icon(ic, 13., tint))
+                .when(count > 0, |d| d.child(div().text_size(px(11.)).text_color(color(c::ACCENT)).child(count.to_string())))
+        };
+        let pull_keys = crate::keymap::shortcut("git_pull", cx).map(|k| format!(" ({k})")).unwrap_or_default();
+        let pull_tip = match (&upstream, behind) {
+            (Some(up), 0) => format!("Pull from {up}{pull_keys}"),
+            (Some(up), n) => format!("Pull {} from {up}{pull_keys}", plural(n, "commit")),
+            (None, _) => format!("Pull{pull_keys}"),
+        };
+        let push_tip = match (&upstream, ahead) {
+            (Some(up), 0) => format!("Push to {up}"),
+            (Some(up), n) => format!("Push {} to {up}", plural(n, "commit")),
+            (None, _) => format!("Push {branch_name} to {remote} (the first time)"),
+        };
         div()
             .size_full()
             .flex()
@@ -461,16 +752,48 @@ impl Render for GitPanel {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(2.))
                     .h(px(32.))
-                    .px(px(12.))
+                    .pl(px(6.))
+                    .pr(px(6.))
                     .text_size(px(theme::UI_SMALL))
                     .text_color(color(c::TEXT_MUTED))
-                    .child(icon(Icon::Branch, 13., color(c::TEXT_MUTED)))
-                    .child(self.branch.clone().unwrap_or_default())
+                    .child(
+                        div()
+                            .id("git-branch")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(5.))
+                            .h(px(22.))
+                            .px(px(6.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color(c::HOVER)))
+                            .child(icon(Icon::Branch, 13., color(c::TEXT_MUTED)))
+                            .child(branch_name.clone())
+                            .child(icon(Icon::ChevronDown, 11., color(c::TEXT_FAINT)))
+                            .tooltip(tooltip("Branches", None))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::ShowBranches))),
+                    )
                     .child(div().flex_1())
-                    .child(format!("{} changes", self.changes.len()))
-                    .child(small_icon_button("git-refresh", Icon::Refresh, color(c::TEXT_MUTED)).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),
+                    .child(match &self.op {
+                        Some(op) => div().pr(px(4.)).text_color(color(c::TEXT)).child(op.clone()),
+                        None => div().pr(px(4.)).child(plural(self.changes.len(), "change")),
+                    })
+                    .when(has_remote, |d| {
+                        d.child(
+                            count_button("git-pull", Icon::ArrowDown, behind)
+                                .tooltip(move |w, cx| tooltip(SharedString::from(pull_tip.clone()), None)(w, cx))
+                                .on_click(cx.listener(|this, _, _, cx| this.run_op(GitOp::Pull, cx))),
+                        )
+                        .child(
+                            count_button("git-push", Icon::ArrowUp, ahead)
+                                .tooltip(move |w, cx| tooltip(SharedString::from(push_tip.clone()), None)(w, cx))
+                                .on_click(cx.listener(|this, _, _, cx| this.run_op(GitOp::Push, cx))),
+                        )
+                    })
+                    .child(small_icon_button("git-refresh", Icon::Refresh, color(c::TEXT_MUTED)).tooltip(tooltip("Refresh", None)).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),
             )
             .child(div().id("changes").flex_1().min_h(px(0.)).overflow_y_scroll().child(list))
             .when(!blocked.is_empty(), |d| {
@@ -503,10 +826,12 @@ impl Render for GitPanel {
                                 .cursor_pointer()
                                 .hover(|s| s.text_color(color(c::RED)))
                                 .child("Commit anyway")
-                                .on_click(cx.listener(|this, _, _, cx| this.commit(true, cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.commit(true, false, cx))),
                         ),
                 )
             })
+            .when_some(self.confirm_rollback.clone(), |d, files| d.child(self.render_rollback_confirm(&files, cx)))
+            .when_some(self.row_menu.and_then(|(ix, pos)| self.render_row_menu(ix, pos, cx)), |d, m| d.child(m))
             .child(
                 div()
                     .flex()
@@ -549,10 +874,32 @@ impl Render for GitPanel {
                                     .hover(|s| s.bg(color(0x5294F7)))
                                     .child(icon(Icon::Commit, 13., color(0xFFFFFF)))
                                     .child(format!("Commit {checked_count}"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.commit(false, cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.commit(false, false, cx))),
                             )
+                            .when(has_remote, |d| {
+                                d.child(
+                                    div()
+                                        .id("commit-push")
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(28.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(color(c::BORDER))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(color(c::HOVER)))
+                                        .child(icon(Icon::ArrowUp, 14., color(c::TEXT)))
+                                        .tooltip(tooltip("Commit and Push", None))
+                                        .on_click(cx.listener(|this, _, _, cx| this.commit(false, true, cx))),
+                                )
+                            })
                             .children(self.status.clone().map(|(s, err)| {
+                                let full = s.clone();
                                 div()
+                                    .id("git-status")
+                                    .tooltip(move |w, cx| tooltip(full.clone(), None)(w, cx))
                                     .flex_1()
                                     .whitespace_nowrap()
                                     .overflow_hidden()
