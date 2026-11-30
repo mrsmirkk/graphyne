@@ -25,6 +25,7 @@ actions!(
         NextTab,
         PrevTab,
         FindInFiles,
+        ReplaceInFiles,
         FocusTerminal,
         FocusEditor,
         DebugActive,

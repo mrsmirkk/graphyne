@@ -1849,6 +1849,11 @@ impl Editor {
         self.sel.range()
     }
 
+    /// The text of a char range.
+    pub fn text_in(&self, range: std::ops::Range<usize>) -> String {
+        self.buffer.slice_to_string(range.start.min(self.buffer.len_chars())..range.end.min(self.buffer.len_chars()))
+    }
+
     /// Add `text` on a new line at the end and put the cursor there (SQL console: a query
     /// sent from the Database panel).
     pub fn append_line(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {

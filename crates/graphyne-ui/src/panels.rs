@@ -7,10 +7,10 @@ use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{self, c, color, color_a};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, SharedString, Subscription, Task, WeakEntity, Window, anchored, canvas,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, SharedString, StyledText, Subscription, Task, WeakEntity, Window, anchored, canvas,
     deferred, div, point, px, uniform_list,
 };
-use graphyne_core::project::SearchHit;
+use graphyne_core::search::Found;
 use graphyne_core::secrets::SecretFinding;
 use graphyne_git::merge::{MergeInfo, MergeKind};
 use graphyne_git::{ChangeKind, CommitInfo, EdgePart, FileChange, GraphRow, RepoInfo};
@@ -25,6 +25,8 @@ pub enum PanelEvent {
     OpenDiff(PathBuf),
     /// Open the merge window of a conflicted file.
     OpenMerge(PathBuf),
+    /// Replace in Files: these matches, file by file.
+    ReplaceInFiles(std::sync::Arc<Vec<FileReplace>>),
     GitChanged(HashMap<String, ChangeKind>, Option<String>),
     /// A message for the notifications (an error opens them).
     Notify(String, bool),
@@ -79,34 +81,40 @@ fn plural(n: usize, what: &str) -> String {
     if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
 }
 
-fn search_field(input: &Entity<TextInput>) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .h(px(30.))
-        .mx(px(8.))
-        .mt(px(8.))
-        .px(px(8.))
-        .rounded(px(6.))
-        .bg(color(c::CANVAS))
-        .border_1()
-        .border_color(color(c::BORDER))
-        .child(icon(Icon::Search, 13., color(c::TEXT_DIM)))
-        .child(input.clone())
+// ------------------------------------------------------------------------------------ Find
+
+/// Find / Replace in Files: the matches of one file to replace (from the Search tab).
+pub struct FileReplace {
+    pub path: PathBuf,
+    pub edits: Vec<Found>,
 }
 
-// ------------------------------------------------------------------------------------ Find
+/// A row of the results: a file's header or one of its matches.
+#[derive(Clone, Copy)]
+enum FindRow {
+    File { first: usize, count: usize },
+    Hit(usize),
+}
 
 pub struct FindPanel {
     root: PathBuf,
     input: Entity<TextInput>,
-    hits: Vec<SearchHit>,
+    replace_input: Entity<TextInput>,
+    /// The replace field shows (Ctrl+Shift+R).
+    pub replace_mode: bool,
+    case: bool,
+    word: bool,
+    regex: bool,
+    hits: std::sync::Arc<Vec<Found>>,
+    /// Matches left out of Replace All.
+    excluded: HashSet<usize>,
+    error: Option<String>,
     searching: bool,
+    replacing: bool,
     task: Option<Task<()>>,
     /// Set when a newer query replaces the running search, which then stops.
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    _sub: Subscription,
+    _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<PanelEvent> for FindPanel {}
@@ -117,33 +125,104 @@ impl Focusable for FindPanel {
     }
 }
 
+/// Matches found at most (Replace All replaces only these).
+const FIND_LIMIT: usize = 2000;
+
 impl FindPanel {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new("Find in files…", cx));
-        let sub = cx.subscribe(&input, |this, _, ev, cx| match ev {
-            TextInputEvent::Changed(q) => this.search(q.clone(), cx),
-            TextInputEvent::Submit => {
-                if let Some(h) = this.hits.first() {
-                    cx.emit(PanelEvent::OpenFileAt(this.root.join(&h.rel_path), h.line, h.column));
+        let replace_input = cx.new(|cx| TextInput::new("Replace with…", cx));
+        let subs = vec![
+            cx.subscribe(&input, |this, _, ev, cx| match ev {
+                TextInputEvent::Changed(_) => this.search(cx),
+                TextInputEvent::Submit => {
+                    if let Some(h) = this.hits.first() {
+                        cx.emit(PanelEvent::OpenFileAt(this.root.join(&h.rel_path), h.line, h.column));
+                    }
                 }
-            }
-            _ => {}
-        });
-        Self { root, input, hits: Vec::new(), searching: false, task: None, cancel: Default::default(), _sub: sub }
+                _ => {}
+            }),
+            // The preview follows the replacement as it is typed.
+            cx.subscribe(&replace_input, |this, _, ev, cx| {
+                if let TextInputEvent::Changed(_) = ev {
+                    this.search(cx);
+                }
+            }),
+        ];
+        Self {
+            root,
+            input,
+            replace_input,
+            replace_mode: false,
+            case: false,
+            word: false,
+            regex: false,
+            hits: Default::default(),
+            excluded: HashSet::new(),
+            error: None,
+            searching: false,
+            replacing: false,
+            task: None,
+            cancel: Default::default(),
+            _subs: subs,
+        }
     }
 
-    fn search(&mut self, query: String, cx: &mut Context<Self>) {
+    /// Ctrl+Shift+F / Ctrl+Shift+R: show the tab (with the replace field for `replace`),
+    /// `query` (the editor's selection) in the field.
+    pub fn open(&mut self, query: Option<String>, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if replace {
+            self.replace_mode = true;
+        }
+        if let Some(q) = query.filter(|q| !q.is_empty() && !q.contains('\n')) {
+            self.input.update(cx, |i, cx| {
+                i.set_text(q, cx);
+                i.select_all_text(cx);
+            });
+            self.search(cx);
+        }
+        let field = if replace && !self.input.read(cx).text().is_empty() { &self.replace_input } else { &self.input };
+        window.focus(&field.focus_handle(cx));
+        cx.notify();
+    }
+
+    fn query(&self, cx: &App) -> graphyne_core::search::Query {
+        graphyne_core::search::Query {
+            text: self.input.read(cx).text().to_string(),
+            case: Some(self.case),
+            whole_word: self.word,
+            regex: self.regex,
+            replace: self.replace_mode.then(|| self.replace_input.read(cx).text().to_string()),
+        }
+    }
+
+    pub fn search(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
-        self.searching = !query.is_empty();
+        let query = self.query(cx);
+        self.searching = !query.text.is_empty();
         // The search already running on another thread stops at its next file.
         self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.cancel = cancel.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(180)).await;
-            let hits = cx.background_spawn(async move { graphyne_core::project::find_in_files_until(&root, &query, 2000, &cancel) }).await;
+            let result = cx.background_spawn(async move { graphyne_core::search::search_project(&root, &query, FIND_LIMIT, &cancel) }).await;
             this.update(cx, |this, cx| {
-                this.hits = hits;
+                match result {
+                    Ok(hits) => {
+                        // Choices stay with the same matches when only the replacement changed.
+                        let same = hits.len() == this.hits.len() && hits.iter().zip(this.hits.iter()).all(|(a, b)| a.rel_path == b.rel_path && a.range == b.range);
+                        if !same {
+                            this.excluded.clear();
+                        }
+                        this.hits = std::sync::Arc::new(hits);
+                        this.error = None;
+                    }
+                    Err(e) => {
+                        this.hits = Default::default();
+                        this.error = Some(e);
+                    }
+                }
                 this.searching = false;
                 cx.notify();
             })
@@ -151,65 +230,310 @@ impl FindPanel {
         }));
         cx.notify();
     }
+
+    fn toggle(&mut self, which: u8, cx: &mut Context<Self>) {
+        match which {
+            0 => self.case = !self.case,
+            1 => self.word = !self.word,
+            _ => self.regex = !self.regex,
+        }
+        self.search(cx);
+    }
+
+    fn rows(&self) -> Vec<FindRow> {
+        let mut rows = Vec::new();
+        let mut i = 0;
+        while i < self.hits.len() {
+            let rel = &self.hits[i].rel_path;
+            let count = self.hits[i..].iter().take_while(|h| &h.rel_path == rel).count();
+            rows.push(FindRow::File { first: i, count });
+            rows.extend((i..i + count).map(FindRow::Hit));
+            i += count;
+        }
+        rows
+    }
+
+    fn toggle_file(&mut self, first: usize, count: usize, cx: &mut Context<Self>) {
+        let all_in = (first..first + count).all(|i| !self.excluded.contains(&i));
+        for i in first..first + count {
+            if all_in {
+                self.excluded.insert(i);
+            } else {
+                self.excluded.remove(&i);
+            }
+        }
+        cx.notify();
+    }
+
+    fn replace_all(&mut self, cx: &mut Context<Self>) {
+        if self.replacing || self.searching || !self.replace_mode {
+            return;
+        }
+        let mut files: Vec<FileReplace> = Vec::new();
+        for (i, h) in self.hits.iter().enumerate() {
+            if self.excluded.contains(&i) || h.replacement.is_none() {
+                continue;
+            }
+            match files.last_mut() {
+                Some(f) if f.path == self.root.join(&h.rel_path) => f.edits.push(h.clone()),
+                _ => files.push(FileReplace { path: self.root.join(&h.rel_path), edits: vec![h.clone()] }),
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        self.replacing = true;
+        cx.emit(PanelEvent::ReplaceInFiles(std::sync::Arc::new(files)));
+        cx.notify();
+    }
+
+    /// The workspace made the replacements: search again (what was replaced is gone).
+    pub fn replaced(&mut self, cx: &mut Context<Self>) {
+        self.replacing = false;
+        self.excluded.clear();
+        self.search(cx);
+    }
+}
+
+fn option_toggle(id: &'static str, label: &'static str, on: bool, tip: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(20.))
+        .min_w(px(22.))
+        .px(px(3.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .text_size(px(11.5))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .when(on, |d| d.bg(color_a(c::ACCENT, 0.25)).text_color(color(c::TEXT)))
+        .when(!on, |d| d.text_color(color(c::TEXT_DIM)).hover(|s| s.bg(color(c::HOVER))))
+        .child(label)
+        .tooltip(tooltip(tip, None))
+}
+
+fn find_checkbox(id: impl Into<gpui::ElementId>, checked: bool, partial: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(14.))
+        .rounded(px(3.))
+        .border_1()
+        .cursor_pointer()
+        .border_color(if checked || partial { color(c::ACCENT) } else { color(c::TEXT_FAINT) })
+        .when(checked && !partial, |d| d.bg(color(c::ACCENT)).child(icon(Icon::Check, 10., color(0xFFFFFF))))
+        .when(partial, |d| d.bg(color(c::ACCENT)).child(div().w(px(8.)).h(px(2.)).rounded(px(1.)).bg(color(0xFFFFFF))))
 }
 
 impl Render for FindPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hits = self.hits.clone();
         let root = self.root.clone();
-        let summary = if self.searching {
-            "Searching…".to_string()
+        let rows = std::sync::Arc::new(self.rows());
+        let excluded = std::sync::Arc::new(self.excluded.clone());
+        let replace_mode = self.replace_mode;
+        let files = rows.iter().filter(|r| matches!(r, FindRow::File { .. })).count();
+        let chosen = hits.len() - excluded.len().min(hits.len());
+        let summary: (String, bool) = if let Some(e) = &self.error {
+            (e.clone(), true)
+        } else if self.replacing {
+            ("Replacing…".into(), false)
+        } else if self.searching {
+            ("Searching…".into(), false)
         } else if self.input.read(cx).text().is_empty() {
-            "Type to search across the project".to_string()
+            ("Type to search across the project".into(), false)
+        } else if hits.is_empty() {
+            ("No matches".into(), false)
         } else {
-            format!("{} matches", hits.len())
+            let mut s = format!("{} match{} in {} file{}", hits.len(), if hits.len() == 1 { "" } else { "es" }, files, if files == 1 { "" } else { "s" });
+            if hits.len() >= FIND_LIMIT {
+                s.push_str(" (the first ones)");
+            }
+            if replace_mode && excluded.len() > 0 {
+                s.push_str(&format!(" · {chosen} to replace"));
+            }
+            (s, false)
         };
+        let field = |child: gpui::AnyElement| {
+            div()
+                .flex()
+                .flex_1()
+                .min_w(px(0.))
+                .items_center()
+                .gap(px(6.))
+                .h(px(30.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .bg(color(c::CANVAS))
+                .border_1()
+                .border_color(color(c::BORDER))
+                .child(child)
+        };
+        let search_row = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .mx(px(8.))
+            .mt(px(8.))
+            .child(
+                small_icon_button("find-replace-toggle", if replace_mode { Icon::ChevronDown } else { Icon::ChevronRight }, color(c::TEXT_MUTED))
+                    .tooltip(tooltip(if replace_mode { "Hide Replace" } else { "Replace in Files (Ctrl+Shift+R)" }, None))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.replace_mode = !this.replace_mode;
+                        if this.replace_mode {
+                            window.focus(&this.replace_input.focus_handle(cx));
+                        }
+                        this.search(cx);
+                    })),
+            )
+            .child(field(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .items_center()
+                    .gap(px(6.))
+                    .child(icon(Icon::Search, 13., color(c::TEXT_DIM)))
+                    .child(div().flex_1().min_w(px(0.)).child(self.input.clone()))
+                    .child(option_toggle("find-case", "Aa", self.case, "Match case").on_click(cx.listener(|this, _, _, cx| this.toggle(0, cx))))
+                    .child(option_toggle("find-word", "W", self.word, "Whole words").on_click(cx.listener(|this, _, _, cx| this.toggle(1, cx))))
+                    .child(option_toggle("find-regex", ".*", self.regex, "Regular expression ($1 in the replacement)").on_click(cx.listener(|this, _, _, cx| this.toggle(2, cx))))
+                    .into_any_element(),
+            ));
+        let can_replace = replace_mode && chosen > 0 && !self.searching && !self.replacing && self.error.is_none();
+        let replace_row = replace_mode.then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .ml(px(34.))
+                .mr(px(8.))
+                .mt(px(6.))
+                .child(field(div().flex_1().min_w(px(0.)).child(self.replace_input.clone()).into_any_element()))
+                .child(
+                    div()
+                        .id("find-replace-all")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(px(30.))
+                        .px(px(10.))
+                        .rounded(px(6.))
+                        .text_size(px(theme::UI_SMALL))
+                        .bg(color(c::ACCENT))
+                        .text_color(color(0xFFFFFF))
+                        .when(can_replace, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
+                        .when(!can_replace, |d| d.opacity(0.4))
+                        .child(if chosen > 0 { format!("Replace All ({chosen})") } else { "Replace All".to_string() })
+                        .tooltip(tooltip("Replace the ticked matches; open files take it as one undo step, the rest is in Local History", None))
+                        .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx))),
+                )
+        });
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(search_field(&self.input))
-            .child(div().px(px(12.)).py(px(6.)).text_size(px(theme::UI_SMALL)).text_color(color(c::TEXT_DIM)).child(summary))
+            .child(search_row)
+            .children(replace_row)
+            .child(div().px(px(12.)).py(px(6.)).text_size(px(theme::UI_SMALL)).text_color(color(if summary.1 { c::RED } else { c::TEXT_DIM })).child(summary.0))
             .child(
-                uniform_list("find-hits", hits.len(), cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                uniform_list("find-hits", rows.len(), cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
                     range
-                        .map(|ix| {
-                            let h = &hits[ix];
-                            let path = root.join(&h.rel_path);
-                            let (line, col) = (h.line, h.column);
-                            let file = h.rel_path.rsplit('/').next().unwrap_or(&h.rel_path).to_string();
-                            div()
-                                .id(ix)
-                                .flex()
-                                .flex_col()
-                                .justify_center()
-                                .h(px(40.))
-                                .w_full()
-                                .px(px(8.))
-                                .rounded(px(5.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(color(c::HOVER)))
-                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::OpenFileAt(path.clone(), line, col))))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .text_size(px(theme::UI_SMALL))
-                                        .text_color(color(c::TEXT_MUTED))
-                                        .child(crate::file_icons::file_icon(std::path::Path::new(&file)))
-                                        .child(format!("{file}:{}", line + 1)),
-                                )
-                                .child(
-                                    div()
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .font_family(theme::fonts().code)
-                                        .text_size(px(12.))
-                                        .text_color(color(c::TEXT))
-                                        .child(h.preview.clone()),
-                                )
+                        .map(|ix| match rows[ix] {
+                            FindRow::File { first, count } => {
+                                let h = &hits[first];
+                                let file = h.rel_path.rsplit('/').next().unwrap_or(&h.rel_path).to_string();
+                                let dir = h.rel_path.strip_suffix(&file).unwrap_or("").trim_end_matches('/').to_string();
+                                let out = (first..first + count).filter(|i| excluded.contains(i)).count();
+                                div()
+                                    .id(("find-file", ix))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .h(px(26.))
+                                    .w_full()
+                                    .px(px(6.))
+                                    .mt(px(4.))
+                                    .text_size(px(theme::UI_SMALL))
+                                    .when(replace_mode, |d| {
+                                        d.child(find_checkbox(("find-file-check", ix), out == 0, out > 0 && out < count).on_click(cx.listener(move |this, _, _, cx| this.toggle_file(first, count, cx))))
+                                    })
+                                    .child(crate::file_icons::file_icon(std::path::Path::new(&file)))
+                                    .child(div().flex_none().text_color(color(c::TEXT)).child(file))
+                                    .child(div().flex_1().min_w(px(0.)).whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(color(c::TEXT_FAINT)).child(dir))
+                                    .child(div().flex_none().px(px(5.)).rounded(px(8.)).bg(color(c::HOVER)).text_color(color(c::TEXT_MUTED)).child(count.to_string()))
+                                    .into_any_element()
+                            }
+                            FindRow::Hit(i) => {
+                                let h = &hits[i];
+                                let path = root.join(&h.rel_path);
+                                let (line, col) = (h.line, h.column);
+                                let included = !excluded.contains(&i);
+                                // The line with the match marked; in replace mode the match is
+                                // struck out and the replacement follows it.
+                                let m = h.preview_match.clone();
+                                let (text, highlights) = match (&h.replacement, replace_mode && included) {
+                                    (Some(rep), true) => {
+                                        let text = format!("{}{}{}{}", &h.preview[..m.start], &h.preview[m.clone()], rep, &h.preview[m.end..]);
+                                        let rep_range = m.end..m.end + rep.len();
+                                        (
+                                            text,
+                                            vec![
+                                                (m.clone(), gpui::HighlightStyle {
+                                                    background_color: Some(color_a(c::RED, 0.22)),
+                                                    strikethrough: Some(gpui::StrikethroughStyle { thickness: px(1.), color: Some(color(c::RED)) }),
+                                                    ..Default::default()
+                                                }),
+                                                (rep_range, gpui::HighlightStyle { background_color: Some(color_a(c::GIT_ADDED, 0.28)), ..Default::default() }),
+                                            ],
+                                        )
+                                    }
+                                    _ => (h.preview.clone(), vec![(m, gpui::HighlightStyle { background_color: Some(color_a(c::YELLOW, 0.28)), ..Default::default() })]),
+                                };
+                                let highlights: Vec<_> = highlights.into_iter().filter(|(r, _)| !r.is_empty()).collect();
+                                div()
+                                    .id(("find-hit", ix))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .h(px(24.))
+                                    .w_full()
+                                    .pl(px(if replace_mode { 26. } else { 12. }))
+                                    .pr(px(6.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(color(c::HOVER)))
+                                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::OpenFileAt(path.clone(), line, col))))
+                                    .when(replace_mode, |d| {
+                                        d.child(find_checkbox(("find-hit-check", ix), included, false).on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if !this.excluded.remove(&i) {
+                                                this.excluded.insert(i);
+                                            }
+                                            cx.notify();
+                                        })))
+                                    })
+                                    .child(div().flex_none().w(px(30.)).text_right().text_size(px(11.)).text_color(color(c::TEXT_FAINT)).child((line + 1).to_string()))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .font_family(theme::fonts().code)
+                                            .text_size(px(12.))
+                                            .text_color(color(if included || !replace_mode { c::TEXT } else { c::TEXT_DIM }))
+                                            .child(StyledText::new(text).with_highlights(highlights)),
+                                    )
+                                    .into_any_element()
+                            }
                         })
                         .collect()
                 }))

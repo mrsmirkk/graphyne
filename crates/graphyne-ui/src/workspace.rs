@@ -15,7 +15,7 @@ use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::git_branches::{BranchesEvent, BranchesPopup};
 use crate::history_view::{HistoryEvent, HistoryView};
 use crate::merge_view::{MergeEvent, MergeView};
-use crate::panels::{FindPanel, GitOp, GitPanel, HistoryPanel, PanelEvent};
+use crate::panels::{FileReplace, FindPanel, GitOp, GitPanel, HistoryPanel, PanelEvent};
 use crate::search_everywhere::{IdeAction, SearchEverywhere as SearchView, SearchEvent, SearchItem};
 use crate::terminal_view::{DetachedTerminal, TerminalPanel, TerminalPanelEvent};
 use crate::theme::{self, c, color, color_a};
@@ -347,6 +347,7 @@ impl Workspace {
                 this.pane().update(cx, |p, cx| p.open_diff(path, window, cx));
             }
             PanelEvent::OpenMerge(path) => this.open_merge(path.clone(), window, cx),
+            PanelEvent::ReplaceInFiles(files) => this.replace_in_files(files.clone(), cx),
             PanelEvent::GitChanged(map, branch) => {
                 this.branch = branch.clone().map(SharedString::from);
                 // A pull / switch stopped on conflicts: show them.
@@ -2402,10 +2403,100 @@ impl Workspace {
     }
 
     fn find_in_files(&mut self, _: &FindInFiles, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find_panel(false, window, cx);
+    }
+
+    fn replace_in_files_action(&mut self, _: &ReplaceInFiles, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find_panel(true, window, cx);
+    }
+
+    /// The Search tab, with the editor's selection (one line) as the query.
+    fn open_find_panel(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.left = true;
         self.left_tab = LeftTab::Search;
-        window.focus(&self.find.focus_handle(cx));
+        let selection = self.pane().read(cx).active_editor().map(|e| {
+            let e = e.read(cx);
+            let r = e.selection();
+            e.text_in(r)
+        });
+        self.find.update(cx, |f, cx| f.open(selection, replace, window, cx));
         cx.notify();
+    }
+
+    /// Replace All from the Search tab: open files take the replacements as one undo step
+    /// each; closed files are changed on disk after their text is kept in Local History.
+    fn replace_in_files(&mut self, files: std::sync::Arc<Vec<FileReplace>>, cx: &mut Context<Self>) {
+        let history = self.local_history.clone();
+        let mut done = 0usize;
+        let mut done_files = 0usize;
+        let mut closed: Vec<(PathBuf, Vec<graphyne_core::search::Edit>)> = Vec::new();
+        for f in files.iter() {
+            let editor = self.panes.iter().find_map(|p| p.read(cx).editor_for(&f.path, cx));
+            match editor {
+                Some(editor) => {
+                    if let (Some(h), Some(text)) = (history.clone(), editor.read(cx).text_for_history()) {
+                        let p = f.path.clone();
+                        cx.background_spawn(async move {
+                            let _ = h.record(&p, Some(text.as_bytes()), "Before replace");
+                        })
+                        .detach();
+                    }
+                    let edits: Vec<(usize, usize, String, String)> = f.edits.iter().map(|h| (h.line, h.column, h.text.clone(), h.replacement.clone().unwrap_or_default())).collect();
+                    let n = editor.update(cx, |e, cx| e.replace_found(&edits, cx));
+                    done += n;
+                    done_files += usize::from(n > 0);
+                }
+                None => closed.push((
+                    f.path.clone(),
+                    f.edits.iter().map(|h| graphyne_core::search::Edit { range: h.range.clone(), old: h.text.clone(), new: h.replacement.clone().unwrap_or_default() }).collect(),
+                )),
+            }
+        }
+        let saves = self.save_all_panes(cx);
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            for s in saves {
+                s.await;
+            }
+            let (n, n_files, failed) = cx
+                .background_spawn(async move {
+                    let (mut n, mut n_files, mut failed) = (0usize, 0usize, Vec::new());
+                    for (path, edits) in closed {
+                        let rel = path.strip_prefix(&root).map(|r| r.display().to_string()).unwrap_or_else(|_| path.display().to_string());
+                        let result = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| {
+                            let new = graphyne_core::search::apply_edits(&bytes, &edits)?;
+                            if let Some(h) = &history {
+                                let _ = h.record(&path, Some(&bytes), "Before replace");
+                            }
+                            graphyne_core::fs_util::atomic_write(&path, &new).map_err(|e| format!("{e:#}"))?;
+                            if let Some(h) = &history {
+                                let _ = h.record(&path, Some(&new), "Replaced");
+                            }
+                            Ok(())
+                        });
+                        match result {
+                            Ok(()) => {
+                                n += edits.len();
+                                n_files += 1;
+                            }
+                            Err(e) => failed.push(format!("{rel}: {e}")),
+                        }
+                    }
+                    (n, n_files, failed)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let (total, files) = (done + n, done_files + n_files);
+                this.notify_user(format!("Replaced {total} match{} in {files} file{}", if total == 1 { "" } else { "es" }, if files == 1 { "" } else { "s" }), false, cx);
+                for f in &failed {
+                    this.notify_user(format!("Not replaced in {f}"), true, cx);
+                }
+                this.find.update(cx, |f, cx| f.replaced(cx));
+                this.git.update(cx, |g, cx| g.refresh(cx));
+            })
+            .ok();
+        })
+        .detach();
     }
     fn quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
         self.lsp_store.read(cx).shutdown_all();
@@ -3910,6 +4001,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::close_all_tabs))
             .on_action(cx.listener(Self::find_in_files))
+            .on_action(cx.listener(Self::replace_in_files_action))
             .on_action(cx.listener(Self::recent_files_action))
             .on_action(cx.listener(Self::navigate_back))
             .on_action(cx.listener(Self::navigate_forward))

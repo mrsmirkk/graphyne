@@ -55,6 +55,32 @@ pub(crate) fn replacement_for(text: &str, range: Range<usize>, matcher: &regex::
 }
 
 impl Editor {
+    /// Replace in Files on an open file: matches found on disk as (line, column, old text,
+    /// new text), made here as one undo step (the caller saves). A match no longer where it
+    /// was is left alone. Returns how many were replaced.
+    pub fn replace_found(&mut self, edits: &[(usize, usize, String, String)], cx: &mut Context<Self>) -> usize {
+        let len = self.buffer.len_chars();
+        let mut batch: Vec<(Range<usize>, String)> = Vec::new();
+        for (line, col, old, new) in edits {
+            if *line >= self.buffer.len_lines() {
+                continue;
+            }
+            let old = old.replace("\r\n", "\n");
+            let start = self.buffer.line_to_char(*line) + col;
+            let end = start + old.chars().count();
+            if end > len || self.buffer.slice_to_string(start..end) != old || batch.iter().any(|(r, _)| r.start < end && start < r.end) {
+                continue;
+            }
+            batch.push((start..end, new.replace("\r\n", "\n")));
+        }
+        let n = batch.len();
+        if n > 0 {
+            let sel = self.sel;
+            self.apply_batch(batch, sel, cx);
+        }
+        n
+    }
+
     /// Ctrl+F: open the bar (the selected text, if on one line, becomes the query) or go back
     /// to its field.
     pub(super) fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {

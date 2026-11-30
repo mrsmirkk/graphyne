@@ -79,6 +79,10 @@ single portable `.exe`.
   TypeScript/TSX, Go, C, C++, C#, Java, Kotlin, PHP, Dart, Lua, Ruby, Scala, Swift, HTML, CSS,
   SQL, JSON, TOML, YAML, Bash — more through extensions.
 - **Code folding** from the syntax tree (gutter arrows, `Ctrl+-` / `Ctrl+=`), remembered per file.
+- **Find and Replace in Files** (`Ctrl+Shift+F` / `Ctrl+Shift+R`): match case, whole words and
+  regular expressions (`$1` in the replacement); the matches grouped by file, each with the
+  replacement shown in place; untick files or single matches, then **Replace All**. Open files
+  take it as one undo step (`Ctrl+Z`); the others are kept in Local History first.
 - **Find and replace in the file** (`Ctrl+F` / `Ctrl+H`): match case, whole words, regular
   expressions with `$1` in the replacement; every match highlighted; replace all as one undo step.
 - **Several carets**: `Alt+J` adds the next occurrence, `Alt+Shift+J` drops it,
@@ -396,7 +400,7 @@ Windows' order). `GRAPHYNE_STARTUP_TRACE=1` prints where start-up time goes.
 | --- | --- |
 | Search Everywhere | `Shift Shift`, `Ctrl+K` |
 | All actions | `Ctrl+Shift+O` |
-| Find in Files | `Ctrl+Shift+F` |
+| Find in Files / Replace in Files | `Ctrl+Shift+F` / `Ctrl+Shift+R` |
 | Project tree: rename / delete to the Recycle Bin | `F2` / `Delete` |
 | Project tree: move / open or close a folder / open a file | `↑` `↓` / `→` `←` / `Enter` |
 | New file / open file | `Alt+Insert` / `Ctrl+O` |

@@ -32,6 +32,7 @@ pub static GROUPS: &[&str] = &["General", "Files and tabs", "Panels", "Run and d
 pub static COMMANDS: &[Command] = &[
     cmd!("search_everywhere", "Search Everywhere (files, symbols, actions)", "General", "Workspace", ["mod-k", "mod-shift-o"], actions::SearchEverywhere),
     cmd!("find_in_files", "Find in Files", "General", "Workspace", ["mod-shift-f"], actions::FindInFiles),
+    cmd!("replace_in_files", "Replace in Files", "General", "Workspace", ["mod-shift-r"], actions::ReplaceInFiles),
     cmd!("recent_files", "Recent Files", "General", "Workspace", ["mod-e"], actions::RecentFiles),
     cmd!("split_move", "Split: Move Tab to the Other Half", "Files and tabs", "Workspace", ["mod-\\"], actions::SplitMove),
     cmd!("navigate_back", "Back (to the previous place)", "General", "Workspace", ["mod-alt-left", "alt-left"], actions::NavigateBack),
