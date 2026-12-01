@@ -25,3 +25,4 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Securit
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 # pytest's JUnit report (the version already in Cargo.lock).
 roxmltree = "0.20"
+pulldown-cmark.workspace = true

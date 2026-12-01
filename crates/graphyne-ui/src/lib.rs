@@ -19,6 +19,7 @@ mod history_view;
 mod keymap;
 mod lsp_store;
 mod lua_bridge;
+mod markdown_preview;
 mod merge_view;
 mod panels;
 mod plugin_install;

@@ -411,6 +411,7 @@ impl Workspace {
                 cx.notify();
             }
             PaneEvent::Changed => {
+                this.attach_previews(cx);
                 this.split_changed(window, cx);
                 this.note_recent(cx);
                 this.probe_active_toolchain(cx);
@@ -2569,6 +2570,45 @@ impl Workspace {
         })
         .detach();
     }
+    /// Ctrl+Shift+V / the eye button of a `.md` tab: its preview in the other half (the editor
+    /// keeps the focus); shown again when it is open already.
+    fn open_markdown_preview(&mut self, _: &OpenMarkdownPreview, window: &mut Window, cx: &mut Context<Self>) {
+        let from = usize::from(self.right_active);
+        let source = self.panes[from].read(cx).active_editor().and_then(|e| {
+            let path = e.read(cx).path.clone()?;
+            crate::markdown_preview::is_markdown(&path).then_some((e, path))
+        });
+        let Some((editor, path)) = source else {
+            self.notify_user("Open a Markdown file (.md) to preview it", false, cx);
+            return;
+        };
+        let open = (0..2).find_map(|i| self.panes[i].read(cx).preview_index(&path, cx).map(|ix| (i, ix)));
+        match open {
+            Some((i, ix)) => self.panes[i].update(cx, |p, cx| p.activate(ix, window, cx)),
+            None => {
+                let to = 1 - from;
+                self.panes[to].update(cx, |p, cx| {
+                    let view = p.new_preview(path, Some(editor), cx);
+                    p.insert_item(PaneItem::Preview(view), None, window, cx);
+                });
+            }
+        }
+        self.panes[from].read(cx).focus_active(window, cx);
+        self.split_changed(window, cx);
+    }
+
+    /// Previews that read their file from disk (restored with the session) follow its editor
+    /// once that is open.
+    fn attach_previews(&mut self, cx: &mut Context<Self>) {
+        let previews: Vec<_> = self.panes.iter().flat_map(|p| p.read(cx).previews()).filter(|p| !p.read(cx).has_editor()).collect();
+        for preview in previews {
+            let path = preview.read(cx).path.clone();
+            if let Some(editor) = self.panes.iter().find_map(|p| p.read(cx).editor_for(&path, cx)) {
+                preview.update(cx, |p, cx| p.set_editor(editor, cx));
+            }
+        }
+    }
+
     /// ▶ in the gutter / Ctrl+Shift+F10 (Ctrl+Shift+F9 under the debugger): save everything,
     /// then run `items` of `path` (all of its tests when empty) with the picked run
     /// configuration's variables.
@@ -3651,6 +3691,15 @@ impl Workspace {
                 crumbs.push(self.db_store.read(cx).name(&t.db_id));
                 crumbs.push(t.table.clone().into());
             }
+            Some(PaneItem::Preview(p)) => {
+                let p = p.read(cx);
+                if let Ok(rel) = p.path.strip_prefix(&self.root) {
+                    for comp in rel.components() {
+                        crumbs.push(comp.as_os_str().to_string_lossy().to_string().into());
+                    }
+                }
+                right.push(div().child("Markdown Preview").into_any_element());
+            }
             Some(PaneItem::Diff(d)) => {
                 let d = d.read(cx);
                 if let Ok(rel) = d.path.strip_prefix(&self.root) {
@@ -4348,6 +4397,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::debug_active))
             .on_action(cx.listener(Self::run_tests_at_caret))
             .on_action(cx.listener(Self::debug_tests_at_caret))
+            .on_action(cx.listener(Self::open_markdown_preview))
             .on_action(cx.listener(Self::debug_resume))
             .on_action(cx.listener(Self::debug_step_over))
             .on_action(cx.listener(Self::debug_step_into))

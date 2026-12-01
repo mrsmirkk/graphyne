@@ -52,6 +52,8 @@ pub enum TabKind {
     DbConsole,
     /// The rows of table `table` of connection `db`.
     DbTable,
+    /// The Markdown preview of `path`.
+    Preview,
 }
 
 /// One editor tab. Positions are (line, column) from 0, so they survive outside edits.

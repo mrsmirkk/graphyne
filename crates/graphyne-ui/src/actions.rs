@@ -31,6 +31,7 @@ actions!(
         DebugActive,
         RunTestsAtCaret,
         DebugTestsAtCaret,
+        OpenMarkdownPreview,
         DebugResume,
         DebugStepOver,
         DebugStepInto,

@@ -6,6 +6,7 @@ use crate::database::{ConsoleEvent, DbConsole, DbStore, DbTableEvent, DbTableVie
 use crate::diff_view::{DiffEvent, DiffView, HunkSelection};
 use crate::editor::{Editor, EditorEvent};
 use crate::hex_view::HexView;
+use crate::markdown_preview::{MarkdownPreview, PreviewEvent};
 use crate::plugins_page::PluginsPage;
 use crate::settings_page::SettingsPage;
 use crate::theme::{self, c, color, color_a};
@@ -29,6 +30,8 @@ pub enum PaneItem {
     DbConsole(Entity<DbConsole>),
     /// The rows of a database table.
     DbTable(Entity<DbTableView>),
+    /// A Markdown file drawn as a page.
+    Preview(Entity<MarkdownPreview>),
 }
 
 impl PaneItem {
@@ -37,7 +40,7 @@ impl PaneItem {
             PaneItem::Editor(e) => e.read(cx).path.clone(),
             PaneItem::Hex(h) => Some(h.read(cx).path.clone()),
             // A diff tab never stands in for the file itself.
-            PaneItem::Diff(_) | PaneItem::Plugins(_) | PaneItem::Settings(_) | PaneItem::DbConsole(_) | PaneItem::DbTable(_) => None,
+            PaneItem::Diff(_) | PaneItem::Plugins(_) | PaneItem::Settings(_) | PaneItem::DbConsole(_) | PaneItem::DbTable(_) | PaneItem::Preview(_) => None,
         }
     }
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -49,6 +52,7 @@ impl PaneItem {
             PaneItem::Settings(p) => p.focus_handle(cx),
             PaneItem::DbConsole(c) => c.focus_handle(cx),
             PaneItem::DbTable(t) => t.focus_handle(cx),
+            PaneItem::Preview(p) => p.focus_handle(cx),
         }
     }
 }
@@ -136,6 +140,7 @@ struct TabInfo {
 #[derive(Clone, Copy, PartialEq)]
 enum TabIcon {
     File,
+    Preview,
     Diff,
     Plugins,
     Settings,
@@ -173,6 +178,27 @@ impl EditorPane {
             side: None,
             history: None,
         }
+    }
+
+    /// A Markdown preview of `path`, following `editor` when there is one; its links to other
+    /// files open them.
+    pub fn new_preview(&mut self, path: PathBuf, editor: Option<Entity<Editor>>, cx: &mut Context<Self>) -> Entity<MarkdownPreview> {
+        let view = cx.new(|cx| MarkdownPreview::new(path, editor, cx));
+        self.subs.push(cx.subscribe(&view, |_, _, ev, cx| match ev {
+            PreviewEvent::OpenFile(p) => cx.emit(PaneEvent::OpenLocation(p.clone(), 0, 0)),
+        }));
+        view
+    }
+
+    /// The Markdown previews in this half.
+    pub fn previews(&self) -> Vec<Entity<MarkdownPreview>> {
+        self.items.iter().filter_map(|i| if let PaneItem::Preview(p) = i { Some(p.clone()) } else { None }).collect()
+    }
+
+    /// The tab previewing `path`, if any.
+    pub fn preview_index(&self, path: &Path, cx: &App) -> Option<usize> {
+        let key = graphyne_lsp::convert::path_key(path);
+        self.items.iter().position(|i| matches!(i, PaneItem::Preview(p) if graphyne_lsp::convert::path_key(&p.read(cx).path) == key))
     }
 
     /// The open editor for `path`, if any.
@@ -626,6 +652,7 @@ impl EditorPane {
                     let t = t.read(cx);
                     TabState { kind: TabKind::DbTable, db: Some(t.db_id.clone()), schema: t.schema.clone(), table: Some(t.table.clone()), ..Default::default() }
                 }
+                PaneItem::Preview(p) => TabState { kind: TabKind::Preview, path: Some(p.read(cx).path.clone()), ..Default::default() },
             })
             .collect();
         (tabs, self.active)
@@ -673,6 +700,8 @@ impl EditorPane {
                         (TabKind::Diff, Some(path), _) if path.is_file() => PaneItem::Diff(this.new_diff_view(path, cx)),
                         (TabKind::Plugins, _, _) => PaneItem::Plugins(cx.new(PluginsPage::new)),
                         (TabKind::Settings, _, _) => PaneItem::Settings(cx.new(SettingsPage::new)),
+                        // The workspace hands it its editor once that one is open too.
+                        (TabKind::Preview, Some(path), _) if path.is_file() => PaneItem::Preview(this.new_preview(path, None, cx)),
                         _ => continue,
                     };
                     if ix <= active {
@@ -742,6 +771,14 @@ impl EditorPane {
                         });
                     }
                 }
+                PaneItem::Preview(p) => {
+                    if let Some(new) = moved_path(&p.read(cx).path, from, to) {
+                        p.update(cx, |p, cx| {
+                            p.path = new;
+                            cx.notify();
+                        });
+                    }
+                }
                 PaneItem::Plugins(_) | PaneItem::Settings(_) | PaneItem::DbConsole(_) | PaneItem::DbTable(_) => {}
             }
         }
@@ -759,6 +796,7 @@ impl EditorPane {
                 PaneItem::Editor(e) => e.read(cx).path.clone(),
                 PaneItem::Hex(h) => Some(h.read(cx).path.clone()),
                 PaneItem::Diff(d) => Some(d.read(cx).path.clone()),
+                PaneItem::Preview(p) => Some(p.read(cx).path.clone()),
                 PaneItem::Plugins(_) | PaneItem::Settings(_) | PaneItem::DbConsole(_) | PaneItem::DbTable(_) => None,
             };
             !p.is_some_and(|p| moved_path(&p, path, path).is_some())
@@ -847,6 +885,10 @@ impl EditorPane {
             PaneItem::Settings(_) => TabInfo { title: "Settings".into(), kind: TabIcon::Settings, path: None, dirty: false },
             PaneItem::DbConsole(c) => TabInfo { title: c.read(cx).title(cx), kind: TabIcon::Console, path: None, dirty: false },
             PaneItem::DbTable(t) => TabInfo { title: t.read(cx).title(), kind: TabIcon::Table, path: None, dirty: false },
+            PaneItem::Preview(p) => {
+                let p = p.read(cx);
+                TabInfo { title: p.title(), kind: TabIcon::Preview, path: Some(p.path.clone()), dirty: false }
+            }
         }
     }
 
@@ -1042,6 +1084,7 @@ fn tab_icon(info: &TabInfo) -> gpui::AnyElement {
         TabIcon::Settings => icon(Icon::Settings, 14., color(c::ACCENT)).into_any_element(),
         TabIcon::Console => icon(Icon::Database, 14., color(c::ACCENT)).into_any_element(),
         TabIcon::Table => icon(Icon::Table, 14., color(c::ACCENT)).into_any_element(),
+        TabIcon::Preview => icon(Icon::Eye, 14., color(c::ACCENT)).into_any_element(),
         TabIcon::File | TabIcon::Diff => crate::file_icons::file_icon(Path::new(&info.title)).into_any_element(),
     }
 }
@@ -1207,8 +1250,29 @@ impl Render for EditorPane {
                 }), None)(w, cx))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::SplitMove), cx))
         });
+        let preview_keys = crate::keymap::shortcut("markdown_preview", cx);
+        let markdown = matches!(self.items.get(self.active), Some(PaneItem::Editor(e)) if e.read(cx).path.as_deref().is_some_and(crate::markdown_preview::is_markdown));
+        let preview_button = markdown.then(|| {
+            div()
+                .id("preview-button")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(26.))
+                .ml(px(2.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(c::HOVER)))
+                .child(icon(Icon::Eye, 14., color(c::TEXT_MUTED)))
+                .tooltip(move |w, cx| tooltip(SharedString::from(match &preview_keys {
+                    Some(k) => format!("Open Preview to the Side ({k})"),
+                    None => "Open Preview to the Side".to_string(),
+                }), None)(w, cx))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::actions::OpenMarkdownPreview), cx))
+        });
         let problems = self.render_problems(cx);
-        let header = island_header().child(strip).children(list_button).children(problems).children(split_button);
+        let header = island_header().child(strip).children(list_button).children(problems).children(preview_button).children(split_button);
         let body: gpui::AnyElement = match self.items.get(self.active) {
             Some(PaneItem::Editor(e)) => e.clone().into_any_element(),
             Some(PaneItem::Hex(h)) => h.clone().into_any_element(),
@@ -1217,6 +1281,7 @@ impl Render for EditorPane {
             Some(PaneItem::Settings(p)) => p.clone().into_any_element(),
             Some(PaneItem::DbConsole(c)) => c.clone().into_any_element(),
             Some(PaneItem::DbTable(t)) => t.clone().into_any_element(),
+            Some(PaneItem::Preview(p)) => p.clone().into_any_element(),
             None => empty_state(cx).into_any_element(),
         };
         island()

@@ -103,6 +103,11 @@ single portable `.exe`.
 - **Soft wrap**: long lines go on in the rows below, indented like the line, with `↑` `↓`
   moving by those rows. On for Markdown and text files (Settings → Editor: off / text files /
   all files); `Alt+Z` or `Alt+Shift+Z` turns it on or off for one file, remembered with the tab.
+- **Markdown preview** (`Ctrl+Shift+V`, or the eye button of a `.md` tab): the file as a page in
+  the other half — headings, lists and task lists, tables, quotes and GitHub alerts, code with
+  syntax colours, pictures of the project. It changes as you type and scrolls along with the
+  editor. Links open: web pages in the browser, other files in Graphyne, `#headings` on the page.
+  Web pictures stay links (nothing is downloaded). The preview comes back with the session.
 - **Smart selection** (`Ctrl+W` / `Ctrl+Shift+W`), line duplicate / delete / move, toggle comment.
 - **Postfix templates**: type `expr.if`, `.for`, `.not`, `.sout` … and press `Tab`.
 - **"N usages"** above declarations, **Structure** panel, breadcrumbs in the status bar.
@@ -440,6 +445,7 @@ Windows' order). `GRAPHYNE_STARTUP_TRACE=1` prints where start-up time goes.
 | Find / replace in the file, next / previous match | `Ctrl+F` / `Ctrl+H`, `F3` / `Shift+F3` |
 | Go to line, recent files | `Ctrl+G`, `Ctrl+E` |
 | Split: move the tab to the other half | `Ctrl+\` |
+| Markdown preview to the side | `Ctrl+Shift+V` |
 | Soft wrap on / off for this file | `Alt+Z` (also `Alt+Shift+Z`: the NVIDIA overlay often takes `Alt+Z`) |
 | Back / forward | `Ctrl+Alt+←` / `Ctrl+Alt+→` (also `Alt+←` / `Alt+→`) |
 | Rename, find usages, reformat code | `Shift+F6`, `Alt+F7`, `Ctrl+Alt+L` |

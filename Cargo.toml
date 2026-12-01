@@ -61,6 +61,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 regex = "1"
 ignore = "0.4"
 notify = "8"
+# Markdown preview (CommonMark + GitHub tables, task lists, strikethrough).
+pulldown-cmark = { version = "0.13", default-features = false }
 
 tree-sitter = "0.25"
 tree-sitter-rust = "0.24"
