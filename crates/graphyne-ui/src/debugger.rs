@@ -71,6 +71,8 @@ pub struct Session {
     pub client: Option<Arc<DapClient>>,
     pub title: SharedString,
     pub file: PathBuf,
+    /// The run configuration's arguments, variables and folder (restart keeps them).
+    pub settings: Option<graphyne_core::run_config::RunSettings>,
     pub adapter: String,
     pub status: Status,
     pub thread_id: Option<i64>,
@@ -335,15 +337,19 @@ impl Debugger {
 
     // ------------------------------------------------------------------ session lifecycle
 
-    pub fn start(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+    pub fn start(&mut self, file: PathBuf, settings: Option<graphyne_core::run_config::RunSettings>, cx: &mut Context<Self>) {
         if let Some(client) = self.live_client() {
             client.kill();
         }
-        let title: SharedString = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into();
+        let title: SharedString = match &settings {
+            Some(s) if !s.label.is_empty() => s.label.clone().into(),
+            _ => file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into(),
+        };
         self.session = Some(Session {
             client: None,
             title,
             file: file.clone(),
+            settings: settings.clone(),
             adapter: String::new(),
             status: Status::Starting("Resolving debug adapter…".into()),
             thread_id: None,
@@ -377,13 +383,16 @@ impl Debugger {
         });
         let task = cx.spawn(async move |this, cx| {
             let resolved = cx.background_spawn(async move { adapters::resolve_with_progress(&file, &root, &|text| drop(tx.send(text.to_string()))) }).await;
-            let r = match resolved {
+            let mut r = match resolved {
                 Ok(r) => r,
                 Err(err) => {
                     this.update(cx, |d, cx| d.fail(err, cx)).ok();
                     return;
                 }
             };
+            if let Some(s) = &settings {
+                apply_settings(&mut r, s);
+            }
             // The program serves DAP itself (Ruby, a JVM): it runs in a terminal tab first.
             if matches!(r.transport, Transport::Terminal { .. }) {
                 let args: Vec<String> = std::iter::once(r.program.to_string_lossy().to_string()).chain(r.args.iter().cloned()).collect();
@@ -727,9 +736,9 @@ impl Debugger {
     }
 
     pub fn restart(&mut self, cx: &mut Context<Self>) {
-        let Some(file) = self.session.as_ref().map(|s| s.file.clone()) else { return };
+        let Some((file, settings)) = self.session.as_ref().map(|s| (s.file.clone(), s.settings.clone())) else { return };
         self.stop(cx);
-        self.start(file, cx);
+        self.start(file, settings, cx);
     }
 
     pub fn evaluate(&mut self, expression: String, cx: &mut Context<Self>) {
@@ -756,5 +765,64 @@ impl Debugger {
         })
         .detach();
         cx.notify();
+    }
+}
+
+/// A run configuration's arguments, variables and working folder in the launch: in the
+/// launch request (`args`, `env`, `cwd`, as debugpy, js-debug, CodeLLDB, netcoredbg, Delve and
+/// PHP name them), or on the command line of a program Graphyne starts itself (Ruby, a JVM).
+fn apply_settings(r: &mut adapters::Resolved, s: &graphyne_core::run_config::RunSettings) {
+    let args = graphyne_core::run_config::split_args(&s.args);
+    if matches!(r.transport, Transport::Terminal { .. }) {
+        r.args.extend(args.iter().cloned());
+        r.env.extend(s.env.iter().cloned());
+        if let Some(cwd) = &s.cwd {
+            r.cwd = cwd.clone();
+        }
+    }
+    let Some(launch) = r.launch.as_object_mut() else { return };
+    // A JVM's command line is the terminal's (above).
+    if !args.is_empty() && !launch.contains_key("command") {
+        launch.insert("args".into(), json!(args));
+    }
+    if !s.env.is_empty() {
+        let env = launch.entry("env").or_insert_with(|| json!({}));
+        if let Some(env) = env.as_object_mut() {
+            for (k, v) in &s.env {
+                env.insert(k.clone(), json!(v));
+            }
+        }
+    }
+    if let Some(cwd) = &s.cwd {
+        launch.insert("cwd".into(), json!(cwd));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_reach_the_launch_request() {
+        let mut r = adapters::Resolved {
+            name: "debugpy",
+            adapter_id: "debugpy",
+            program: PathBuf::from("python"),
+            args: Vec::new(),
+            env: Vec::new(),
+            transport: Transport::Stdio,
+            cwd: PathBuf::from("."),
+            launch: json!({ "program": "app.py", "env": { "PYTHONUNBUFFERED": "1" } }),
+        };
+        let s = graphyne_core::run_config::RunSettings {
+            label: "Server".into(),
+            args: "--port 8000 \"a b\"".into(),
+            env: vec![("DEBUG".into(), "1".into())],
+            cwd: Some(PathBuf::from("srv")),
+        };
+        apply_settings(&mut r, &s);
+        assert_eq!(r.launch["args"], json!(["--port", "8000", "a b"]));
+        assert_eq!(r.launch["env"], json!({ "PYTHONUNBUFFERED": "1", "DEBUG": "1" }));
+        assert_eq!(r.launch["cwd"], json!("srv"));
     }
 }

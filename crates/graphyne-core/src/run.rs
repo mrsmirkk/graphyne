@@ -72,7 +72,16 @@ pub fn find_project_file(start: &Path, root: &Path, ext: &str) -> Option<PathBuf
 
 /// Build the plan for running `file` inside `project_root`.
 pub fn plan(file: &Path, project_root: &Path, shell: ShellKind) -> RunPlan {
+    plan_with_args(file, project_root, shell, "")
+}
+
+/// [`plan`] with arguments for the program (a run configuration's), put where each runner
+/// takes them (`cargo run -- …`).
+pub fn plan_with_args(file: &Path, project_root: &Path, shell: ShellKind, args: &str) -> RunPlan {
     let lang = LanguageId::from_path(file);
+    // " args" after the program, or " -- args" after a runner that has its own options.
+    let a = if args.trim().is_empty() { String::new() } else { format!(" {}", args.trim()) };
+    let dd = if a.is_empty() { String::new() } else { format!(" --{a}") };
     let dir = file.parent().unwrap_or(project_root).to_path_buf();
     let f = quote(shell, file);
     let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -89,35 +98,35 @@ pub fn plan(file: &Path, project_root: &Path, shell: ShellKind) -> RunPlan {
 
     match lang {
         LanguageId::Rust => match find_up(file, project_root, "Cargo.toml") {
-            Some(crate_dir) => pty("cargo run", crate_dir, "cargo run".into()),
-            None => pty(&name, dir, and_then(format!("rustc {f} -o {tmp_exe}"), tmp_exe.clone())),
+            Some(crate_dir) => pty("cargo run", crate_dir, format!("cargo run{dd}")),
+            None => pty(&name, dir, and_then(format!("rustc {f} -o {tmp_exe}"), format!("{tmp_exe}{a}"))),
         },
-        LanguageId::C => pty(&name, dir, and_then(format!("gcc {f} -o {tmp_exe}"), tmp_exe.clone())),
-        LanguageId::Cpp => pty(&name, dir, and_then(format!("g++ -std=c++20 {f} -o {tmp_exe}"), tmp_exe.clone())),
+        LanguageId::C => pty(&name, dir, and_then(format!("gcc {f} -o {tmp_exe}"), format!("{tmp_exe}{a}"))),
+        LanguageId::Cpp => pty(&name, dir, and_then(format!("g++ -std=c++20 {f} -o {tmp_exe}"), format!("{tmp_exe}{a}"))),
         LanguageId::Python => match crate::python_env::interpreter(project_root) {
             // The project's .venv (PowerShell needs `&` to run a quoted path).
             Some(venv) => {
                 let exe = quote(shell, &venv);
-                pty(&name, dir, if shell == ShellKind::PowerShell { format!("& {exe} {f}") } else { format!("{exe} {f}") })
+                pty(&name, dir, if shell == ShellKind::PowerShell { format!("& {exe} {f}{a}") } else { format!("{exe} {f}{a}") })
             }
-            None => pty(&name, dir, format!("{py} {f}")),
+            None => pty(&name, dir, format!("{py} {f}{a}")),
         },
         LanguageId::Go => match find_up(file, project_root, "go.mod") {
-            Some(m) => pty("go run .", m, "go run .".into()),
-            None => pty(&name, dir, format!("go run {f}")),
+            Some(m) => pty("go run .", m, format!("go run .{a}")),
+            None => pty(&name, dir, format!("go run {f}{a}")),
         },
-        LanguageId::TypeScript if crate::toolchain::typescript_runner() == "node" => pty(&name, dir, format!("node {f}")),
-        LanguageId::TypeScript | LanguageId::Tsx => pty(&name, dir, format!("bun run {f}")),
-        LanguageId::JavaScript => pty(&name, dir, format!("node {f}")),
+        LanguageId::TypeScript if crate::toolchain::typescript_runner() == "node" => pty(&name, dir, format!("node {f}{a}")),
+        LanguageId::TypeScript | LanguageId::Tsx => pty(&name, dir, format!("bun run {f}{a}")),
+        LanguageId::JavaScript => pty(&name, dir, format!("node {f}{a}")),
         // A project, else the file alone (.NET 10 runs a single .cs file).
         LanguageId::CSharp => match find_project_file(file, project_root, "csproj") {
             Some(proj) => {
                 let cwd = proj.parent().map(Path::to_path_buf).unwrap_or(dir);
-                pty("dotnet run", cwd, format!("dotnet run --project {}", quote(shell, &proj)))
+                pty("dotnet run", cwd, format!("dotnet run --project {}{dd}", quote(shell, &proj)))
             }
-            None => pty(&name, dir, format!("dotnet run {f}")),
+            None => pty(&name, dir, format!("dotnet run {f}{dd}")),
         },
-        LanguageId::Java => pty(&name, dir, format!("java {f}")),
+        LanguageId::Java => pty(&name, dir, format!("java {f}{a}")),
         LanguageId::Kotlin => {
             let jar = match shell {
                 ShellKind::PowerShell => "\"$env:TEMP\\graphyne-run.jar\"".to_string(),
@@ -125,33 +134,33 @@ pub fn plan(file: &Path, project_root: &Path, shell: ShellKind) -> RunPlan {
             };
             let build = format!("kotlinc {f} -include-runtime -d {jar}");
             let run = match shell {
-                ShellKind::PowerShell => format!("{build}; if ($?) {{ java -jar {jar} }}"),
-                ShellKind::Posix => format!("{build} && java -jar {jar}"),
+                ShellKind::PowerShell => format!("{build}; if ($?) {{ java -jar {jar}{a} }}"),
+                ShellKind::Posix => format!("{build} && java -jar {jar}{a}"),
             };
             pty(&name, dir, run)
         }
-        LanguageId::Php => pty(&name, dir, format!("php {f}")),
-        LanguageId::Dart => pty(&name, dir, format!("dart run {f}")),
+        LanguageId::Php => pty(&name, dir, format!("php {f}{a}")),
+        LanguageId::Dart => pty(&name, dir, format!("dart run {f}{a}")),
         // The computer's Lua, else Graphyne's (see `prepare`).
         LanguageId::Lua => match crate::lua::run_lua() {
             Some(lua) => {
                 let exe = quote(shell, &lua);
-                pty(&name, dir, if shell == ShellKind::PowerShell { format!("& {exe} {f}") } else { format!("{exe} {f}") })
+                pty(&name, dir, if shell == ShellKind::PowerShell { format!("& {exe} {f}{a}") } else { format!("{exe} {f}{a}") })
             }
-            None => pty(&name, dir, format!("lua {f}")),
+            None => pty(&name, dir, format!("lua {f}{a}")),
         },
-        LanguageId::Ruby => pty(&name, dir, format!("ruby {f}")),
-        LanguageId::Scala => pty("scala-cli run .", dir, "scala-cli run .".into()),
-        LanguageId::Swift => pty(&name, dir, format!("swift {f}")),
-        LanguageId::Shell => pty(&name, dir, format!("bash {f}")),
-        LanguageId::PowerShell => pty(&name, dir, format!("& {f}")),
+        LanguageId::Ruby => pty(&name, dir, format!("ruby {f}{a}")),
+        LanguageId::Scala => pty("scala-cli run .", dir, format!("scala-cli run .{dd}")),
+        LanguageId::Swift => pty(&name, dir, format!("swift {f}{a}")),
+        LanguageId::Shell => pty(&name, dir, format!("bash {f}{a}")),
+        LanguageId::PowerShell => pty(&name, dir, format!("& {f}{a}")),
         LanguageId::Html | LanguageId::Css => RunPlan::WebPreview { root: dir, entry: file.to_path_buf() },
         LanguageId::Sql => RunPlan::Sql { file: file.to_path_buf() },
         LanguageId::Plugin(ix) => match crate::language::plugin_language(ix).and_then(|l| l.run) {
             Some(template) => {
                 let d = quote(shell, &dir);
                 let stem = file.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                pty(&name, dir, template.replace("{file}", &f).replace("{dir}", &d).replace("{name}", &stem))
+                pty(&name, dir, format!("{}{a}", template.replace("{file}", &f).replace("{dir}", &d).replace("{name}", &stem)))
             }
             None => RunPlan::Unsupported { reason: format!("The {} extension has no run command", lang.name()) },
         },
@@ -190,6 +199,24 @@ pub fn pty_line(shell: ShellKind, cwd: &Path, command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn arguments_go_where_each_runner_takes_them() {
+        let tmp = std::env::temp_dir().join(format!("graphyne-run-args-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("crate").join("src")).unwrap();
+        std::fs::write(tmp.join("crate").join("Cargo.toml"), "").unwrap();
+        let cmd = |file: &Path, args: &str| match plan_with_args(file, &tmp, ShellKind::PowerShell, args) {
+            RunPlan::Pty { command, .. } => command,
+            other => panic!("{other:?}"),
+        };
+        assert!(cmd(&tmp.join("app.js"), "--port 8000").ends_with("app.js' --port 8000"));
+        assert_eq!(cmd(&tmp.join("crate").join("src").join("main.rs"), "-v \"a b\""), "cargo run -- -v \"a b\"");
+        // A compiled file: the arguments go to the program, after the build.
+        assert!(cmd(&tmp.join("main.c"), "x").ends_with("graphyne-run.exe\" x }"));
+        // No arguments: nothing changes.
+        assert_eq!(cmd(&tmp.join("app.js"), "  "), cmd(&tmp.join("app.js"), ""));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn csharp_plans() {
         let tmp = std::env::temp_dir().join(format!("graphyne-cs-{}", std::process::id()));

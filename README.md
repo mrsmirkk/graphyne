@@ -146,6 +146,11 @@ single portable `.exe`.
 - **One-click Run** (`Shift+F10`) for Rust (Cargo or single files), C/C++, Python, Go,
   JavaScript/TypeScript, C#, Java, Kotlin, PHP, Dart, Lua, Ruby, Scala, Swift and shell scripts —
   each in its own terminal tab. TypeScript runs with Bun, or with Node.js when Bun is not installed.
+- **Run configurations** (the list next to ▷): a file run the usual way, or any command
+  (`npm run dev`), with arguments (`--port 8000`), environment variables, a `.env` file and a
+  working folder. The one picked runs on ▷ / `Shift+F10` in a tab of its own (running it
+  again stops the previous run) and is used by Debug (`Shift+F9`) too. Kept in
+  `.graphyne/run.json`, so they can go into Git.
 - **Live preview** for HTML/CSS: a local server on `127.0.0.1` that reloads the page on every save.
 - **Run presets** for auditing and reverse engineering: `cargo audit`, `clippy`, `nmap`,
   `gobuster`, `valgrind`, `strace`, `gdb` (only the installed ones are enabled).

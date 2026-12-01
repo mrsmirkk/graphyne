@@ -111,6 +111,8 @@ pub struct ProjectState {
     pub python: Option<PathBuf>,
     /// "uv" / "pip" picked in the status bar for installing packages (None: automatic).
     pub python_installer: Option<String>,
+    /// The run configuration picked next to ▷ (None: the file in the editor).
+    pub run_config: Option<String>,
 }
 
 impl Default for ProjectState {
@@ -135,6 +137,7 @@ impl Default for ProjectState {
             db_expanded: Vec::new(),
             python: None,
             python_installer: None,
+            run_config: None,
         }
     }
 }

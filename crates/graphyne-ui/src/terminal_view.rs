@@ -676,6 +676,17 @@ impl TerminalPanel {
         cx.notify();
     }
 
+    /// A run configuration: a fresh tab (a previous run of it is stopped) with its environment
+    /// variables, then `line` in it.
+    pub fn run_config_in_tab(&mut self, label: &str, cwd: PathBuf, line: &str, env: Vec<(String, String)>, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.is_run && t.title.as_ref() == label) {
+            self.close_tab(ix, cx);
+        }
+        let view = self.add_tab_with(label.to_string().into(), true, cwd, Some(graphyne_terminal::run_shell()), env, cx);
+        view.update(cx, |v, _| v.send_text(line));
+        cx.notify();
+    }
+
     /// A debug adapter's `runInTerminal`: run the debuggee directly (no shell) in its own
     /// tab so it can read stdin. A finished tab with the same title is replaced.
     pub fn run_process_in_tab(&mut self, title: &str, cwd: PathBuf, args: Vec<String>, env: Vec<(String, String)>, cx: &mut Context<Self>) {

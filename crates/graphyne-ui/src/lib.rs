@@ -23,6 +23,7 @@ mod merge_view;
 mod panels;
 mod plugin_install;
 mod plugins_page;
+mod run_config_form;
 mod search_everywhere;
 mod settings_page;
 mod terminal_view;

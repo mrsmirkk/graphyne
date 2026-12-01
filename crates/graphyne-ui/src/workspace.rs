@@ -15,6 +15,8 @@ use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::git_branches::{BranchesEvent, BranchesPopup};
 use crate::history_view::{HistoryEvent, HistoryView};
 use crate::merge_view::{MergeEvent, MergeView};
+use crate::run_config_form::{RunConfigForm, RunFormEvent};
+use graphyne_core::run_config::{RunConfig, RunConfigs, RunSettings};
 use crate::panels::{FileReplace, FindPanel, GitOp, GitPanel, HistoryPanel, PanelEvent};
 use crate::search_everywhere::{IdeAction, SearchEverywhere as SearchView, SearchEvent, SearchItem};
 use crate::terminal_view::{DetachedTerminal, TerminalPanel, TerminalPanelEvent};
@@ -95,8 +97,8 @@ enum PyEnv {
 
 /// Run / Debug requests waiting for the Python environment.
 enum AfterEnv {
-    Run(PathBuf),
-    Debug(PathBuf),
+    Run(PathBuf, Option<RunSettings>),
+    Debug(PathBuf, Option<RunSettings>),
     PipInstall(String),
 }
 
@@ -154,6 +156,11 @@ pub struct Workspace {
     /// Versions of the project's files (Local History); `None` without a state folder.
     local_history: Option<std::sync::Arc<graphyne_core::local_history::LocalHistory>>,
     history_view: Option<(Entity<HistoryView>, Subscription)>,
+    /// Run configurations (.graphyne/run.json) and the one picked next to ▷ (None: the file
+    /// in the editor).
+    run_configs: RunConfigs,
+    run_choice: Option<String>,
+    run_form: Option<(Entity<RunConfigForm>, Subscription)>,
     /// A merge was waiting at the last Git refresh (the Git tab opens when one starts).
     was_merging: bool,
     /// Files in the order they were last in front, newest first.
@@ -230,6 +237,7 @@ impl Workspace {
     /// `state`: this project's layout from the last session (tabs, panels, …), if any.
     pub fn new(root: PathBuf, state: Option<ProjectState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let file_tree = cx.new(|cx| FileTree::new(root.clone(), cx));
+        let run_configs = graphyne_core::run_config::load(&root);
         // Local History lives in the project's state folder; old versions are dropped at start.
         let local_history = graphyne_core::session::project_data_dir(&root).map(|dir| std::sync::Arc::new(graphyne_core::local_history::LocalHistory::open(&root, &dir)));
         if let Some(h) = local_history.clone() {
@@ -504,6 +512,9 @@ impl Workspace {
             merge_view: None,
             local_history,
             history_view: None,
+            run_configs,
+            run_choice: None,
+            run_form: None,
             was_merging: false,
             recent_files: Vec::new(),
             nav_back: Vec::new(),
@@ -622,6 +633,7 @@ impl Workspace {
     fn apply_state(&mut self, s: ProjectState, window: &mut Window, cx: &mut Context<Self>) {
         graphyne_core::python_env::set_chosen(&self.root, s.python.clone());
         graphyne_core::python_env::set_installer_choice(&self.root, s.python_installer.as_deref().and_then(graphyne_core::python_env::Installer::from_name));
+        self.run_choice = s.run_config.filter(|name| self.run_configs.configurations.iter().any(|c| &c.name == name));
         self.left = s.left;
         self.right = s.right;
         self.bottom = s.bottom;
@@ -692,6 +704,7 @@ impl Workspace {
             db_expanded: self.db_panel.read(cx).expanded_keys(cx),
             python: graphyne_core::python_env::chosen(&self.root),
             python_installer: graphyne_core::python_env::installer_choice(&self.root).map(|i| i.name().to_string()),
+            run_config: self.run_choice.clone(),
         }
     }
 
@@ -1123,8 +1136,8 @@ impl Workspace {
         }
         for action in std::mem::take(&mut self.after_env) {
             match action {
-                AfterEnv::Run(path) => self.run_file(path, window, cx),
-                AfterEnv::Debug(path) => self.debug_file(path, window, cx),
+                AfterEnv::Run(path, settings) => self.run_file(path, settings, window, cx),
+                AfterEnv::Debug(path, settings) => self.debug_file(path, settings, window, cx),
                 AfterEnv::PipInstall(package) => self.pip_install(package, window, cx),
             }
         }
@@ -2511,25 +2524,38 @@ impl Workspace {
     }
     /// Shift+F9: save everything, then start a DAP session for the active file.
     fn debug_active(&mut self, _: &DebugActive, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(config) = self.selected_config() {
+            if config.file.trim().is_empty() {
+                self.notify_user(format!("\u{201c}{}\u{201d} runs a command: Debug needs a configuration with a file", config.name), true, cx);
+                return;
+            }
+            let path = self.root.join(config.file.trim());
+            let settings = Some(config.settings(&self.root));
+            if LanguageId::from_path(&path) == LanguageId::Python && !self.ensure_python_env(cx) {
+                self.after_env.push(AfterEnv::Debug(path, settings));
+                return;
+            }
+            return self.debug_file(path, settings, window, cx);
+        }
         let Some(path) = self.pane().read(cx).active_editor().and_then(|e| e.read(cx).path.clone()) else {
             self.notify_user("Open a file to debug it", true, cx);
             return;
         };
         if LanguageId::from_path(&path) == LanguageId::Python && !self.ensure_python_env(cx) {
-            self.after_env.push(AfterEnv::Debug(path));
+            self.after_env.push(AfterEnv::Debug(path, None));
             return;
         }
-        self.debug_file(path, window, cx);
+        self.debug_file(path, None, window, cx);
     }
 
-    fn debug_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn debug_file(&mut self, path: PathBuf, settings: Option<RunSettings>, window: &mut Window, cx: &mut Context<Self>) {
         let saves = self.save_all_panes(cx);
         let debugger = self.debugger.clone();
         cx.spawn_in(window, async move |_, cx| {
             for s in saves {
                 s.await;
             }
-            debugger.update(cx, |d, cx| d.start(path, cx)).ok();
+            debugger.update(cx, |d, cx| d.start(path, settings, cx)).ok();
         })
         .detach();
     }
@@ -2697,20 +2723,135 @@ impl Workspace {
             console.update(cx, |c, cx| c.run_query(window, cx));
             return;
         }
+        if let Some(config) = self.selected_config() {
+            return self.run_config(config, window, cx);
+        }
+        self.run_current_file(window, cx);
+    }
+
+    /// ▷ on the file in the editor, whatever configuration is picked.
+    fn run_current_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.pane().read(cx).active_editor() else {
             self.notify_user("Open a file to run it", true, cx);
             return;
         };
         let Some(path) = editor.read(cx).path.clone() else { return };
         if LanguageId::from_path(&path) == LanguageId::Python && !self.ensure_python_env(cx) {
-            self.after_env.push(AfterEnv::Run(path));
+            self.after_env.push(AfterEnv::Run(path, None));
             return;
         }
-        self.run_file(path, window, cx);
+        self.run_file(path, None, window, cx);
+    }
+
+    fn selected_config(&self) -> Option<RunConfig> {
+        let name = self.run_choice.as_ref()?;
+        self.run_configs.configurations.iter().find(|c| &c.name == name).cloned()
+    }
+
+    /// Run a configuration: its file the usual way, or its command, with its arguments,
+    /// variables and folder, in a terminal tab of its own.
+    fn run_config(&mut self, config: RunConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = config.settings(&self.root);
+        if !config.file.trim().is_empty() {
+            let path = self.root.join(config.file.trim());
+            if !path.is_file() {
+                self.notify_user(format!("\u{201c}{}\u{201d}: {} is not in the project", config.name, config.file), true, cx);
+                return;
+            }
+            if LanguageId::from_path(&path) == LanguageId::Python && !self.ensure_python_env(cx) {
+                self.after_env.push(AfterEnv::Run(path, Some(settings)));
+                return;
+            }
+            return self.run_file(path, Some(settings), window, cx);
+        }
+        let shell = ShellKind::native();
+        let cwd = settings.cwd.clone().unwrap_or_else(|| self.root.clone());
+        let command = if settings.args.is_empty() { config.command.trim().to_string() } else { format!("{} {}", config.command.trim(), settings.args) };
+        let line = graphyne_core::run::pty_line(shell, &cwd, &command);
+        self.start_in_terminal(settings, cwd, line, window, cx);
+    }
+
+    /// After saving, a run in its terminal tab (a configuration's: a fresh tab with its
+    /// variables).
+    fn start_in_terminal(&mut self, settings: RunSettings, cwd: PathBuf, line: String, window: &mut Window, cx: &mut Context<Self>) {
+        let saves = self.save_all_panes(cx);
+        if self.detached.is_none() {
+            self.bottom = true;
+        }
+        self.bottom_view = BottomView::Terminal;
+        cx.spawn_in(window, async move |this, cx| {
+            for s in saves {
+                s.await;
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.terminal.update(cx, |t, cx| t.run_config_in_tab(&settings.label, cwd, &line, settings.env.clone(), cx));
+                this.terminal.read(cx).focus_active(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The form for a new configuration (from the file in the editor) or an existing one.
+    fn open_run_form(&mut self, existing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let config = match &existing {
+            Some(name) => self.run_configs.configurations.iter().find(|c| &c.name == name).cloned().unwrap_or_default(),
+            None => {
+                let file = self.pane().read(cx).active_editor().and_then(|e| e.read(cx).path.clone());
+                let rel = file.as_deref().and_then(|p| p.strip_prefix(&self.root).ok()).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+                let stem = file.as_deref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Run".into());
+                let mut name = stem.clone();
+                let mut n = 2;
+                while self.run_configs.configurations.iter().any(|c| c.name.eq_ignore_ascii_case(&name)) {
+                    name = format!("{stem} {n}");
+                    n += 1;
+                }
+                RunConfig { name, file: rel, ..Default::default() }
+            }
+        };
+        let others: Vec<RunConfig> = self.run_configs.configurations.iter().filter(|c| Some(&c.name) != existing.as_ref()).cloned().collect();
+        let form = cx.new(|cx| RunConfigForm::new(config, existing, others, cx));
+        let sub = cx.subscribe_in(&form, window, |this, _, ev, window, cx| {
+            match ev {
+                RunFormEvent::Save { old, config } => {
+                    let list = &mut this.run_configs.configurations;
+                    match old.as_ref().and_then(|o| list.iter().position(|c| &c.name == o)) {
+                        Some(ix) => list[ix] = config.clone(),
+                        None => list.push(config.clone()),
+                    }
+                    // The saved one is the one ▷ runs now.
+                    this.run_choice = Some(config.name.clone());
+                    this.save_run_configs(cx);
+                }
+                RunFormEvent::Delete(name) => {
+                    this.run_configs.configurations.retain(|c| &c.name != name);
+                    if this.run_choice.as_ref() == Some(name) {
+                        this.run_choice = None;
+                    }
+                    this.save_run_configs(cx);
+                }
+                RunFormEvent::Cancel => {}
+            }
+            this.run_form = None;
+            this.pane().read(cx).focus_active(window, cx);
+            cx.notify();
+        });
+        window.focus(&form.focus_handle(cx));
+        self.run_form = Some((form, sub));
+        cx.notify();
+    }
+
+    fn save_run_configs(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = graphyne_core::run_config::save(&self.root, &self.run_configs) {
+            self.notify_user(format!("Couldn't save .graphyne/run.json: {e:#}"), true, cx);
+        }
     }
 
     /// Run `path` unless its compiler / runtime is missing (then say what to install).
-    fn run_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_file(&mut self, path: PathBuf, settings: Option<RunSettings>, window: &mut Window, cx: &mut Context<Self>) {
         let lang = LanguageId::from_path(&path);
         let root = self.root.clone();
         if let Some(note) = graphyne_core::run::prepare_note(lang) {
@@ -2736,7 +2877,7 @@ impl Workspace {
                 }
                 Ok(None) => {
                     this.missing_tools.remove(&lang);
-                    this.launch_run(path, window, cx);
+                    this.launch_run(path, settings, window, cx);
                 }
             })
             .ok();
@@ -2744,10 +2885,18 @@ impl Workspace {
         .detach();
     }
 
-    fn launch_run(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let saves = self.save_all_panes(cx);
+    fn launch_run(&mut self, path: PathBuf, settings: Option<RunSettings>, window: &mut Window, cx: &mut Context<Self>) {
         let shell = ShellKind::native();
-        match graphyne_core::run::plan(&path, &self.root, shell) {
+        let args = settings.as_ref().map(|s| s.args.clone()).unwrap_or_default();
+        let plan = graphyne_core::run::plan_with_args(&path, &self.root, shell, &args);
+        // A configuration: its own folder, variables and tab.
+        if let (Some(settings), RunPlan::Pty { cwd, command, .. }) = (settings, &plan) {
+            let cwd = settings.cwd.clone().unwrap_or_else(|| cwd.clone());
+            let line = graphyne_core::run::pty_line(shell, &cwd, command);
+            return self.start_in_terminal(settings, cwd, line, window, cx);
+        }
+        let saves = self.save_all_panes(cx);
+        match plan {
             RunPlan::Pty { label, cwd, command } => {
                 let line = graphyne_core::run::pty_line(shell, &cwd, &command);
                 if self.detached.is_none() {
@@ -3059,15 +3208,18 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .w(px(14.))
+                    .min_w(px(14.))
                     .h(px(28.))
                     .ml(px(-2.))
+                    .gap(px(3.))
+                    .when(self.run_choice.is_some(), |d| d.px(px(5.)))
                     .rounded(px(5.))
                     .cursor_pointer()
                     .when(self.menu == Some(Menu::Run), |d| d.bg(color(c::HOVER)))
                     .hover(|s| s.bg(color(c::HOVER)))
+                    .when_some(self.run_choice.clone(), |d, name| d.child(div().max_w(px(140.)).whitespace_nowrap().overflow_hidden().text_ellipsis().text_size(px(12.)).text_color(color(c::TEXT_MUTED)).child(name)))
                     .child(icon(Icon::ChevronDown, 12., tint))
-                    .tooltip(tooltip("Run Presets", None))
+                    .tooltip(tooltip("Run Configurations and Presets", None))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Run, cx))),
             )
             .child(
@@ -3701,12 +3853,75 @@ impl Workspace {
             }
             Menu::Run => {
                 let presets = self.run_presets.clone();
+                let choice = self.run_choice.clone();
+                let configs = self.run_configs.configurations.clone();
+                let check = |on: bool| div().flex_none().w(px(16.)).when(on, |d| d.child(icon(Icon::Check, 13., color(c::ACCENT))));
                 panel
                     .right(px(214.))
                     .w(px(380.))
-                    .child(item("menu-run-file", "Run Current File".into(), None, Some("Shift+F10")).on_click(cx.listener(|this, _, window, cx| {
+                    .max_h(px(560.))
+                    .child(section("RUN CONFIGURATIONS"))
+                    .child(
+                        div()
+                            .id("menu-run-choice-file")
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color(c::HOVER)))
+                            .child(check(choice.is_none()))
+                            .child(div().flex_1().flex().flex_col().child(div().text_color(color(c::TEXT)).child("Current File")).child(div().text_size(px(11.5)).text_color(color(c::TEXT_DIM)).child("the file in the editor")))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.run_choice = None;
+                                this.menu = None;
+                                cx.notify();
+                            })),
+                    )
+                    .children(configs.into_iter().enumerate().map(|(ix, cfg)| {
+                        let selected = choice.as_ref() == Some(&cfg.name);
+                        let detail = if cfg.file.is_empty() { cfg.command.clone() } else { cfg.file.clone() };
+                        let detail = if cfg.args.is_empty() { detail } else { format!("{detail} {}", cfg.args) };
+                        let (pick, edit) = (cfg.name.clone(), cfg.name.clone());
+                        div()
+                            .id(("menu-run-choice", ix))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color(c::HOVER)))
+                            .child(check(selected))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().text_color(color(c::TEXT)).child(cfg.name.clone()))
+                                    .child(div().text_size(px(11.5)).text_color(color(c::TEXT_DIM)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(detail)),
+                            )
+                            .child(
+                                small_icon_button(("menu-run-edit", ix), Icon::Pencil, color(c::TEXT_MUTED)).tooltip(tooltip("Edit", None)).on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_run_form(Some(edit.clone()), window, cx);
+                                })),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.run_choice = Some(pick.clone());
+                                this.menu = None;
+                                cx.notify();
+                            }))
+                    }))
+                    .child(item("menu-run-new", "New Configuration…".into(), Some("a file or a command, with arguments and variables".into()), None).on_click(cx.listener(|this, _, window, cx| this.open_run_form(None, window, cx))))
+                    .child(div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(color(c::BORDER)))
+                    .child(item("menu-run-file", "Run Current File".into(), Some("once, whatever is picked above".into()), None).on_click(cx.listener(|this, _, window, cx| {
                         this.menu = None;
-                        this.run_active(window, cx);
+                        this.run_current_file(window, cx);
                     })))
                     .child(section("AUDIT & REVERSE ENGINEERING"))
                     .when(presets.is_empty(), |d| d.child(div().px(px(10.)).py(px(6.)).text_color(color(c::TEXT_DIM)).child("Checking installed tools…")))
@@ -4031,6 +4246,9 @@ impl Render for Workspace {
             .child(islands)
             .child(status)
             .children(search_overlay)
+            .when_some(self.run_form.as_ref().map(|(f, _)| f.clone()), |d, form| {
+                d.child(div().id("run-form-scrim").absolute().inset_0().occlude().flex().items_center().justify_center().bg(gpui::hsla(0., 0., 0., 0.45)).child(form))
+            })
             .when_some(self.history_view.as_ref().map(|(v, _)| v.clone()), |d, view| {
                 d.child(
                     div()
