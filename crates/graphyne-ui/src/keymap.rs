@@ -58,6 +58,7 @@ pub static COMMANDS: &[Command] = &[
     cmd!("detach_terminal", "Detach / Attach Terminal", "Panels", "Workspace", ["alt-shift-f12"], actions::ToggleDetachTerminal),
     cmd!("run", "Run Current File", "Run and debug", "Workspace", ["shift-f10", "mod-r@Editor"], actions::RunActive),
     cmd!("debug", "Debug Current File", "Run and debug", "Workspace", ["shift-f9"], actions::DebugActive),
+    cmd!("run_tests", "Run Tests at Caret", "Run and debug", "Workspace", ["mod-shift-f10"], actions::RunTestsAtCaret),
     cmd!("debug_resume", "Resume", "Run and debug", "Workspace", ["f9"], actions::DebugResume),
     cmd!("debug_step_over", "Step Over", "Run and debug", "Workspace", ["f8"], actions::DebugStepOver),
     cmd!("debug_step_into", "Step Into", "Run and debug", "Workspace", ["f7"], actions::DebugStepInto),

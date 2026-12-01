@@ -27,6 +27,7 @@ mod run_config_form;
 mod search_everywhere;
 mod settings_page;
 mod terminal_view;
+mod test_runner;
 mod text_input;
 mod theme;
 mod welcome;

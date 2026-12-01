@@ -62,6 +62,7 @@ pub enum PaneEvent {
     /// An editor's caret jumped away from (path, row, column).
     Jumped(PathBuf, usize, usize),
     PipInstall(String),
+    RunTests(graphyne_core::testing::Framework, PathBuf, Vec<graphyne_core::testing::TestItem>),
 }
 
 pub struct EditorPane {
@@ -71,6 +72,8 @@ pub struct EditorPane {
     root: PathBuf,
     lsp_store: Entity<crate::lsp_store::LspStore>,
     pub debugger: Option<Entity<crate::debugger::Debugger>>,
+    /// The test runner whose ✓ / ✗ the editors show.
+    pub tests: Option<Entity<crate::test_runner::TestRunner>>,
     /// Blocks left out of the next commit (shared with the Git tab).
     pub hunk_excluded: HunkSelection,
     subs: Vec<Subscription>,
@@ -157,6 +160,7 @@ impl EditorPane {
             root,
             lsp_store,
             debugger: None,
+            tests: None,
             hunk_excluded: HunkSelection::default(),
             subs: Vec::new(),
             error: None,
@@ -532,6 +536,9 @@ impl EditorPane {
     fn new_editor(&mut self, path: PathBuf, buffer: graphyne_core::Buffer, cx: &mut Context<Self>) -> Entity<Editor> {
         let (root, store, debugger) = (self.root.clone(), self.lsp_store.clone(), self.debugger.clone());
         let editor = cx.new(|cx| Editor::new(Some(path), buffer, root, Some(store), debugger, cx));
+        if let Some(tests) = self.tests.clone() {
+            editor.update(cx, |e, cx| e.set_test_runner(tests, cx));
+        }
         self.keep_version(&editor, "Opened", cx);
         self.subs.push(cx.subscribe(&editor, |this, editor, ev, cx| match ev {
             EditorEvent::Saved => {
@@ -549,6 +556,7 @@ impl EditorPane {
                 }
             }
             EditorEvent::PipInstall(p) => cx.emit(PaneEvent::PipInstall(p.clone())),
+            EditorEvent::RunTests(fw, path, items) => cx.emit(PaneEvent::RunTests(*fw, path.clone(), items.clone())),
         }));
         editor
     }

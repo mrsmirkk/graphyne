@@ -20,6 +20,8 @@ use graphyne_core::run_config::{RunConfig, RunConfigs, RunSettings};
 use crate::panels::{FileReplace, FindPanel, GitOp, GitPanel, HistoryPanel, PanelEvent};
 use crate::search_everywhere::{IdeAction, SearchEverywhere as SearchView, SearchEvent, SearchItem};
 use crate::terminal_view::{DetachedTerminal, TerminalPanel, TerminalPanelEvent};
+use crate::test_runner::{TestRequest, TestRunner, TestRunnerEvent};
+use graphyne_core::testing::{Framework, TestItem};
 use crate::theme::{self, c, color, color_a};
 use gpui::prelude::*;
 use gpui::{
@@ -71,6 +73,7 @@ enum RightTab {
 enum BottomView {
     Terminal,
     Debug,
+    Tests,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,6 +103,7 @@ enum AfterEnv {
     Run(PathBuf, Option<RunSettings>),
     Debug(PathBuf, Option<RunSettings>),
     PipInstall(String),
+    Tests(Framework, PathBuf, Vec<TestItem>),
 }
 
 /// What the file watcher saw, before debouncing.
@@ -146,6 +150,7 @@ pub struct Workspace {
     lsp_store: Entity<crate::lsp_store::LspStore>,
     debugger: Entity<crate::debugger::Debugger>,
     debug_panel: Entity<crate::debug_panel::DebugPanel>,
+    test_runner: Entity<TestRunner>,
     bottom_view: BottomView,
     detached: Option<WindowHandle<DetachedTerminal>>,
     search: Option<(Entity<SearchView>, Subscription)>,
@@ -258,8 +263,12 @@ impl Workspace {
         let pane2 = cx.new(|cx| EditorPane::new(root.clone(), lsp_store.clone(), cx));
         let debugger = cx.new(|_| crate::debugger::Debugger::new(root.clone()));
         let debug_panel = cx.new(|cx| crate::debug_panel::DebugPanel::new(debugger.clone(), cx));
+        let test_runner = cx.new(|_| TestRunner::new(root.clone()));
         for p in [&pane, &pane2] {
-            p.update(cx, |p, _| p.debugger = Some(debugger.clone()));
+            p.update(cx, |p, _| {
+                p.debugger = Some(debugger.clone());
+                p.tests = Some(test_runner.clone());
+            });
         }
         git.update(cx, |g, _| {
             g.panes = vec![pane.downgrade(), pane2.downgrade()];
@@ -403,6 +412,7 @@ impl Workspace {
             PaneEvent::ApplyEdits(files) => this.apply_file_edits(files.clone(), cx),
             PaneEvent::Notify(msg) => this.notify_user(msg.clone(), false, cx),
             PaneEvent::PipInstall(package) => this.pip_install(package.clone(), window, cx),
+            PaneEvent::RunTests(fw, path, items) => this.run_tests(*fw, path.clone(), items.clone(), window, cx),
         };
         subs.push(cx.subscribe_in(&pane, window, move |this, _, ev, window, cx| pane_handler(this, ev, window, cx)));
         subs.push(cx.subscribe_in(&pane2, window, move |this, _, ev, window, cx| pane_handler(this, ev, window, cx)));
@@ -442,6 +452,23 @@ impl Workspace {
                 this.bottom_view = BottomView::Debug;
                 cx.notify();
             }
+            TerminalPanelEvent::ShowTests => {
+                this.bottom_view = BottomView::Tests;
+                cx.notify();
+            }
+        }));
+        subs.push(cx.subscribe_in(&test_runner, window, |this, _, ev, window, cx| match ev {
+            TestRunnerEvent::Started => {
+                this.bottom = true;
+                this.bottom_view = BottomView::Tests;
+                cx.notify();
+            }
+            TestRunnerEvent::OpenAt(path, line) => this.open_file(path.clone(), Some((*line, 0)), window, cx),
+            TestRunnerEvent::ShowTerminal => {
+                this.bottom_view = BottomView::Terminal;
+                cx.notify();
+            }
+            TestRunnerEvent::InstallPackage(package) => this.pip_install(package.clone(), window, cx),
         }));
         subs.push(cx.subscribe(&debug_panel, |this, _, ev, cx| match ev {
             crate::debug_panel::DebugPanelEvent::ShowTerminal => {
@@ -505,6 +532,7 @@ impl Workspace {
             lsp_store,
             debugger,
             debug_panel,
+            test_runner,
             bottom_view: BottomView::Terminal,
             detached: None,
             search: None,
@@ -573,8 +601,11 @@ impl Workspace {
         ws.start_watcher(cx);
         ws.check_requirements(cx);
         ws.terminal.update(cx, |t, cx| t.ensure_terminal(cx));
-        let dbg = ws.debugger.clone();
-        ws.terminal.update(cx, |t, _| t.debugger = Some(dbg));
+        let (dbg, tests) = (ws.debugger.clone(), ws.test_runner.clone());
+        ws.terminal.update(cx, |t, _| {
+            t.debugger = Some(dbg);
+            t.tests = Some(tests);
+        });
         window.focus(&ws.focus_handle);
         ws
     }
@@ -1139,6 +1170,7 @@ impl Workspace {
                 AfterEnv::Run(path, settings) => self.run_file(path, settings, window, cx),
                 AfterEnv::Debug(path, settings) => self.debug_file(path, settings, window, cx),
                 AfterEnv::PipInstall(package) => self.pip_install(package, window, cx),
+                AfterEnv::Tests(fw, path, items) => self.run_tests(fw, path, items, window, cx),
             }
         }
         cx.notify();
@@ -2522,6 +2554,56 @@ impl Workspace {
         })
         .detach();
     }
+    /// ▶ in the gutter / Ctrl+Shift+F10: save everything, then run `items` of `path` (all of
+    /// its tests when empty) with the picked run configuration's variables.
+    fn run_tests(&mut self, fw: Framework, path: PathBuf, items: Vec<TestItem>, window: &mut Window, cx: &mut Context<Self>) {
+        if fw == Framework::Pytest && !self.ensure_python_env(cx) {
+            self.after_env.push(AfterEnv::Tests(fw, path, items));
+            return;
+        }
+        let mut env = Vec::new();
+        let mut path_dirs = Vec::new();
+        if fw == Framework::Pytest {
+            let (vars, dirs) = graphyne_core::python_env::terminal_env(&self.root);
+            env.extend(vars);
+            path_dirs = dirs;
+        }
+        if let Some(config) = self.selected_config() {
+            env.extend(config.env_vars(&self.root));
+        }
+        let request = TestRequest { framework: fw, file: path, items, env, path_dirs };
+        self.start_tests(Some(request), window, cx);
+    }
+
+    /// After saving: `request`, or the last run again.
+    fn start_tests(&mut self, request: Option<TestRequest>, window: &mut Window, cx: &mut Context<Self>) {
+        let saves = self.save_all_panes(cx);
+        let runner = self.test_runner.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            for s in saves {
+                s.await;
+            }
+            runner
+                .update(cx, |r, cx| match request {
+                    Some(request) => r.run(request, cx),
+                    None => r.rerun(cx),
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Ctrl+Shift+F10: the test at the caret, the file's tests when the caret isn't in one,
+    /// the last run again outside a test file.
+    fn run_tests_at_caret(&mut self, _: &RunTestsAtCaret, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.pane().read(cx).active_editor().and_then(|e| e.read(cx).tests_at_caret());
+        match target {
+            Some((fw, path, items)) => self.run_tests(fw, path, items, window, cx),
+            None if self.test_runner.read(cx).run.is_some() => self.start_tests(None, window, cx),
+            None => self.notify_user("No tests in this file (pytest, cargo test, Jest, Vitest, go test)", true, cx),
+        }
+    }
+
     /// Shift+F9: save everything, then start a DAP session for the active file.
     fn debug_active(&mut self, _: &DebugActive, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(config) = self.selected_config() {
@@ -4125,7 +4207,8 @@ pub fn caption_bar<V: 'static>(title: SharedString, maximized: bool, cx: &mut Co
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let debug_view = self.bottom_view == BottomView::Debug && self.debugger.read(cx).session.is_some();
-        let show_bottom = self.bottom && (self.detached.is_none() || debug_view);
+        let tests_view = self.bottom_view == BottomView::Tests && self.test_runner.read(cx).run.is_some();
+        let show_bottom = self.bottom && (self.detached.is_none() || debug_view || tests_view);
         let title_bar = self.render_title_bar(window, cx);
         let left = self.left.then(|| self.render_left(window, cx));
         let right = self.right.then(|| self.render_right(cx));
@@ -4156,7 +4239,13 @@ impl Render for Workspace {
                 div().id("editor-single").flex_1().min_h(px(0.)).child(self.panes[0].clone())
             })
             .when(show_bottom, |d| {
-                let body: AnyElement = if debug_view { self.debug_panel.clone().into_any_element() } else { self.terminal.clone().into_any_element() };
+                let body: AnyElement = if debug_view {
+                    self.debug_panel.clone().into_any_element()
+                } else if tests_view {
+                    self.test_runner.clone().into_any_element()
+                } else {
+                    self.terminal.clone().into_any_element()
+                };
                 d.child(self.splitter(Splitter::Bottom, cx)).child(div().flex_none().h(self.bottom_height).child(body))
             });
 
@@ -4232,6 +4321,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::run_action))
             .on_action(cx.listener(Self::detach_action))
             .on_action(cx.listener(Self::debug_active))
+            .on_action(cx.listener(Self::run_tests_at_caret))
             .on_action(cx.listener(Self::debug_resume))
             .on_action(cx.listener(Self::debug_step_over))
             .on_action(cx.listener(Self::debug_step_into))

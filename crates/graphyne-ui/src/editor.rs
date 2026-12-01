@@ -20,6 +20,7 @@ use gpui::{
 use graphyne_core::buffer::is_word_char;
 use graphyne_core::fuzzy::fuzzy_filter;
 use graphyne_core::secrets::SecretFinding;
+use graphyne_core::testing::{self, Framework, Outcome, TestItem};
 use graphyne_core::{Buffer, EditDelta, LanguageId, Selection};
 use graphyne_git::{DiffHunk, LineChange};
 use graphyne_syntax::{HighlightKind, OutlineItem, SymbolKind, Tree};
@@ -69,6 +70,16 @@ pub enum EditorEvent {
     PipInstall(String),
     /// The file changed on disk and the editor took the new text.
     Reloaded,
+    /// ▶ in the gutter: run these tests of the file.
+    RunTests(Framework, PathBuf, Vec<TestItem>),
+}
+
+/// The tests in the file: ▶ in the gutter, ✓ / ✗ after a run.
+pub struct EditorTests {
+    pub framework: Framework,
+    /// Where the results find them ([`testing::scope_of_file`]).
+    pub scope: String,
+    pub items: Vec<TestItem>,
 }
 
 #[derive(Clone)]
@@ -116,6 +127,8 @@ struct LayoutCache {
     gutter_width: Pixels,
     /// The blame column at the gutter's left edge (0 when it is off).
     blame_width: Pixels,
+    /// The tests' ▶ column, right of the blame (0 when the file has no tests).
+    test_width: Pixels,
     line_height: Pixels,
     char_width: Pixels,
     rows: Vec<RowLayout>,
@@ -205,6 +218,9 @@ pub struct Editor {
     lsp: LspState,
     debugger: Option<Entity<crate::debugger::Debugger>>,
     _debug_sub: Option<gpui::Subscription>,
+    pub tests: Option<Arc<EditorTests>>,
+    test_runner: Option<Entity<crate::test_runner::TestRunner>>,
+    _tests_sub: Option<gpui::Subscription>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -276,12 +292,32 @@ impl Editor {
             lsp: LspState::new(lsp_store),
             debugger,
             _debug_sub: debug_sub,
+            tests: None,
+            test_runner: None,
+            _tests_sub: None,
         };
         editor.lsp_init(cx);
         editor.schedule_reparse(cx);
         editor.load_git_base(cx);
         editor.schedule_analysis(Duration::from_millis(50), cx);
         editor
+    }
+
+    /// The test runner whose results the gutter shows.
+    pub fn set_test_runner(&mut self, runner: Entity<crate::test_runner::TestRunner>, cx: &mut Context<Self>) {
+        self._tests_sub = Some(cx.observe(&runner, |_, _, cx| cx.notify()));
+        self.test_runner = Some(runner);
+    }
+
+    /// Ctrl+Shift+F10: the test (or class, module, `describe`) at the caret, or all of the
+    /// file's tests when the caret isn't in one.
+    pub fn tests_at_caret(&self) -> Option<(Framework, PathBuf, Vec<TestItem>)> {
+        let tests = self.tests.as_ref()?;
+        let path = self.path.clone()?;
+        let (row, _) = self.buffer.row_col(self.sel.head);
+        let text = self.buffer.rope().to_string();
+        let items = testing::item_at(&tests.items, &text, row).cloned().into_iter().collect();
+        Some((tests.framework, path, items))
     }
 
     // ----- public accessors (status bar, structure view, workspace) -----
@@ -488,16 +524,17 @@ impl Editor {
         .detach();
     }
 
-    /// Git line diff + Secrets Guard + completion word index, debounced.
+    /// Git line diff + Secrets Guard + completion word index + the file's tests, debounced.
     fn schedule_analysis(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let rope = self.buffer.rope().clone();
         let base = self.base_text.clone();
         let version = self.buffer.version();
+        let file = self.path.clone().map(|p| (p, self.project_root.clone()));
         self.analysis_task = Some(cx.spawn(async move |this, cx| {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let (hunks, secrets, words) = cx
+            let (hunks, secrets, words, tests) = cx
                 .background_spawn(async move {
                     // Big files: only the head is scanned and there is no gutter diff.
                     let large = rope.len_bytes() > LARGE_FILE_BYTES;
@@ -506,7 +543,12 @@ impl Editor {
                     let scan_slice = &text[..floor_char_boundary(&text, 2 * 1024 * 1024)];
                     let secrets = graphyne_core::secrets::scan(scan_slice);
                     let words = collect_words(scan_slice);
-                    (hunks, secrets, words)
+                    let tests = file.and_then(|(path, root)| {
+                        let framework = testing::framework_for(&path, &root)?;
+                        let items = testing::discover(framework, &path, &root, scan_slice);
+                        (!items.is_empty()).then(|| EditorTests { framework, scope: testing::scope_of_file(framework, &path, &root), items })
+                    });
+                    (hunks, secrets, words, tests)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -514,6 +556,7 @@ impl Editor {
                     this.hunks = Arc::new(hunks);
                     this.secrets = Arc::new(secrets);
                     this.words = Arc::new(words);
+                    this.tests = tests.map(Arc::new);
                     cx.notify();
                 }
             })
@@ -1352,7 +1395,7 @@ impl Editor {
     /// Right click on the line-number area: edit that line's breakpoint.
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = self.layout.as_ref() else { return };
-        if event.position.x >= layout.bounds.left() + layout.gutter_width - px(16. + FOLD_W) || event.position.x < layout.bounds.left() + layout.blame_width {
+        if event.position.x >= layout.bounds.left() + layout.gutter_width - px(16. + FOLD_W) || event.position.x < layout.bounds.left() + layout.blame_width + layout.test_width {
             return;
         }
         let row = layout.rows.iter().find_map(|r| match &r.kind {
@@ -1703,6 +1746,19 @@ impl Editor {
         // Click on the line-number area toggles a breakpoint (JetBrains style).
         if let Some(layout) = self.layout.as_ref() {
             if event.position.x < layout.bounds.left() + layout.blame_width {
+                return;
+            }
+            // ▶ left of it runs the test on that line.
+            if event.position.x < layout.bounds.left() + layout.blame_width + layout.test_width {
+                let row = layout.rows.iter().find_map(|r| match &r.kind {
+                    RowKind::Line { row, .. } if event.position.y >= r.y && event.position.y < r.y + layout.line_height => Some(*row),
+                    _ => None,
+                });
+                if let (Some(row), Some(tests), Some(path)) = (row, self.tests.clone(), self.path.clone()) {
+                    if let Some(item) = tests.items.iter().find(|i| i.line == row) {
+                        cx.emit(EditorEvent::RunTests(tests.framework, path, vec![item.clone()]));
+                    }
+                }
                 return;
             }
             if event.position.x < layout.bounds.left() + layout.gutter_width - px(16. + FOLD_W) {
@@ -2441,6 +2497,9 @@ struct PaintState {
     breakpoints: Vec<(usize, BpKind)>,
     exec_line: Option<usize>,
     show_fold_arrows: bool,
+    test_width: Pixels,
+    /// The tests on the visible lines: (line, last outcome).
+    test_marks: Vec<(usize, Option<Outcome>)>,
 }
 
 fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
@@ -2461,7 +2520,8 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             prepaint_editor.update(cx, |e, _| {
                 let digits = (e.buffer.len_lines().max(1) as f32).log10().floor() as usize + 1;
                 let blame_w = if e.blame.is_some() { char_width * blame::BLAME_CHARS as f32 + px(14.) } else { px(0.) };
-                let gutter = blame_w + px(18.) + char_width * digits.max(3) as f32 + px(22. + FOLD_W);
+                let test_w = if e.tests.is_some() { px(TEST_W) } else { px(0.) };
+                let gutter = blame_w + test_w + px(18.) + char_width * digits.max(3) as f32 + px(22. + FOLD_W);
                 // Soft wrap: as many columns as fit left of the scrollbar.
                 let cols = ((bounds.size.width - gutter - px(28.)) / char_width).floor().max(20.) as usize;
                 let wanted = e.wrap_wanted(&wrap_setting);
@@ -2519,7 +2579,8 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             });
             let digits = (e.buffer.len_lines().max(1) as f32).log10().floor() as usize + 1;
             let blame_width = if e.blame.is_some() { char_width * blame::BLAME_CHARS as f32 + px(14.) } else { px(0.) };
-            let gutter_width = blame_width + px(18.) + char_width * digits.max(3) as f32 + px(22. + FOLD_W);
+            let test_width = if e.tests.is_some() { px(TEST_W) } else { px(0.) };
+            let gutter_width = blame_width + test_width + px(18.) + char_width * digits.max(3) as f32 + px(22. + FOLD_W);
             let text_x = bounds.left() + gutter_width - e.scroll_x;
             let total_rows = e.total_display_rows();
             let first_display = (e.scroll_y / line_height).floor().max(0.) as usize;
@@ -2789,10 +2850,27 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 }
                 None => Vec::new(),
             };
+            // ▶ / ✓ / ✗ of the tests on the visible lines.
+            let test_marks: Vec<(usize, Option<Outcome>)> = match &e.tests {
+                Some(t) => {
+                    let runner = e.test_runner.as_ref().map(|r| r.read(cx));
+                    t.items
+                        .iter()
+                        .filter(|i| rows.iter().any(|r| r.row == Some(i.line) && !r.cont))
+                        .map(|i| {
+                            let status = runner.and_then(|r| if i.group { r.group_status(t.framework, &t.scope, &i.key) } else { r.status(&t.scope, &i.key) });
+                            (i.line, status)
+                        })
+                        .collect()
+                }
+                None => Vec::new(),
+            };
             PaintState {
                 frame_start,
                 rows,
                 blame_width,
+                test_width,
+                test_marks,
                 blame_labels,
                 gutter_width,
                 text_x,
@@ -2971,7 +3049,10 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                     let shaped = window.text_system().shape_line(label.clone(), num_size, &[run], None);
                     let _ = shaped.paint(point(bounds.left() + px(6.), r.y + px(1.)), lh, window, cx);
                 }
-                let center = point(bounds.left() + state.blame_width + px(11.), r.y + lh / 2.);
+                if let Some((_, status)) = state.test_marks.iter().find(|(l, _)| *l == row) {
+                    paint_test_mark(window, point(bounds.left() + state.blame_width + state.test_width / 2. + px(2.), r.y + lh / 2.), *status);
+                }
+                let center = point(bounds.left() + state.blame_width + state.test_width + px(11.), r.y + lh / 2.);
                 let bp = state.breakpoints.iter().find(|(r, _)| *r == row).map(|(_, k)| *k);
                 let on_exec = state.exec_line == Some(row);
                 if let Some(kind) = bp {
@@ -3041,6 +3122,7 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                     text_x: state.text_x,
                     gutter_width: state.gutter_width,
                     blame_width: state.blame_width,
+                    test_width: state.test_width,
                     line_height: lh,
                     char_width: state.char_width,
                     rows,
@@ -3059,6 +3141,33 @@ const BP_LOG: u32 = 0xE08A4A;
 /// Execution-point arrow (shaft + head) centred on `c`; `scale` 1.0 = 13 × 11 px.
 /// Width of the fold-arrow column at the right edge of the gutter.
 const FOLD_W: f32 = 14.;
+/// Width of the tests' ▶ column (only in files with tests).
+const TEST_W: f32 = 16.;
+
+/// A test's mark in the gutter: ▶ before it ran, then ✓ passed, ✗ failed, a dim ▶ skipped.
+fn paint_test_mark(window: &mut Window, at: Point<Pixels>, status: Option<Outcome>) {
+    let p = |x: f32, y: f32| point(at.x + px(x), at.y + px(y));
+    let stroke = |window: &mut Window, points: &[Point<Pixels>], tint: gpui::Hsla| {
+        let Some((first, rest)) = points.split_first() else { return };
+        let mut path = gpui::PathBuilder::stroke(px(1.8));
+        path.move_to(*first);
+        for q in rest {
+            path.line_to(*q);
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, tint);
+        }
+    };
+    match status {
+        Some(Outcome::Passed) => stroke(window, &[p(-4.5, 0.5), p(-1.5, 3.5), p(4.5, -3.5)], color(c::GREEN)),
+        Some(Outcome::Failed) => {
+            stroke(window, &[p(-3.5, -3.5), p(3.5, 3.5)], color(c::RED));
+            stroke(window, &[p(3.5, -3.5), p(-3.5, 3.5)], color(c::RED));
+        }
+        Some(Outcome::Skipped) => paint_polygon(window, &[p(-3.5, -4.5), p(4.5, 0.), p(-3.5, 4.5)], color(c::TEXT_DIM)),
+        None => paint_polygon(window, &[p(-3.5, -4.5), p(4.5, 0.), p(-3.5, 4.5)], color(c::GREEN)),
+    }
+}
 
 fn exec_arrow(c: Point<Pixels>, scale: f32) -> [Point<Pixels>; 7] {
     let p = |x: f32, y: f32| point(c.x + px(x * scale), c.y + px(y * scale));

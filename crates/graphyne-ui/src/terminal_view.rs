@@ -540,6 +540,7 @@ pub enum TerminalPanelEvent {
     OpenFile(PathBuf, usize, usize),
     ToggleDetach,
     ShowDebug,
+    ShowTests,
 }
 
 struct TermTab {
@@ -557,6 +558,7 @@ pub struct TerminalPanel {
     pub detached: bool,
     counter: usize,
     pub debugger: Option<Entity<crate::debugger::Debugger>>,
+    pub tests: Option<Entity<crate::test_runner::TestRunner>>,
 }
 
 impl EventEmitter<TerminalPanelEvent> for TerminalPanel {}
@@ -569,7 +571,7 @@ impl Focusable for TerminalPanel {
 
 impl TerminalPanel {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self { focus_handle: cx.focus_handle(), tabs: Vec::new(), active: 0, root, detached: false, counter: 0, debugger: None }
+        Self { focus_handle: cx.focus_handle(), tabs: Vec::new(), active: 0, root, detached: false, counter: 0, debugger: None, tests: None }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -740,6 +742,27 @@ impl Render for TerminalPanel {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalPanelEvent::ShowDebug)))
                     .child(icon(Icon::Bug, 13., color(c::GREEN)))
                     .child(format!("Debug: {t}")),
+            );
+        }
+        let tests_title = self.tests.as_ref().and_then(|t| t.read(cx).run.as_ref().map(|r| r.title.clone()));
+        if let Some(t) = tests_title {
+            header = header.child(
+                div()
+                    .id("term-tests-tab")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(26.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(theme::UI_TEXT))
+                    .text_color(color(c::TEXT_MUTED))
+                    .hover(|s| s.bg(color(c::HOVER)))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalPanelEvent::ShowTests)))
+                    .child(icon(Icon::Flask, 13., color(c::GREEN)))
+                    .child(format!("Tests: {t}")),
             );
         }
         for (ix, tab) in self.tabs.iter().enumerate() {

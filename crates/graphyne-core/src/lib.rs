@@ -31,6 +31,7 @@ pub mod run_config;
 pub mod search;
 pub mod secrets;
 pub mod session;
+pub mod testing;
 pub mod settings;
 pub mod toolchain;
 

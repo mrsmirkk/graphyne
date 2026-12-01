@@ -29,6 +29,7 @@ actions!(
         FocusTerminal,
         FocusEditor,
         DebugActive,
+        RunTestsAtCaret,
         DebugResume,
         DebugStepOver,
         DebugStepInto,
