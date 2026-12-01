@@ -103,7 +103,7 @@ enum AfterEnv {
     Run(PathBuf, Option<RunSettings>),
     Debug(PathBuf, Option<RunSettings>),
     PipInstall(String),
-    Tests(Framework, PathBuf, Vec<TestItem>),
+    Tests(Framework, PathBuf, Vec<TestItem>, bool),
 }
 
 /// What the file watcher saw, before debouncing.
@@ -264,6 +264,7 @@ impl Workspace {
         let debugger = cx.new(|_| crate::debugger::Debugger::new(root.clone()));
         let debug_panel = cx.new(|cx| crate::debug_panel::DebugPanel::new(debugger.clone(), cx));
         let test_runner = cx.new(|_| TestRunner::new(root.clone()));
+        test_runner.update(cx, |r, cx| r.set_debugger(debugger.clone(), cx));
         for p in [&pane, &pane2] {
             p.update(cx, |p, _| {
                 p.debugger = Some(debugger.clone());
@@ -412,7 +413,7 @@ impl Workspace {
             PaneEvent::ApplyEdits(files) => this.apply_file_edits(files.clone(), cx),
             PaneEvent::Notify(msg) => this.notify_user(msg.clone(), false, cx),
             PaneEvent::PipInstall(package) => this.pip_install(package.clone(), window, cx),
-            PaneEvent::RunTests(fw, path, items) => this.run_tests(*fw, path.clone(), items.clone(), window, cx),
+            PaneEvent::RunTests(fw, path, items, debug) => this.run_tests(*fw, path.clone(), items.clone(), *debug, window, cx),
         };
         subs.push(cx.subscribe_in(&pane, window, move |this, _, ev, window, cx| pane_handler(this, ev, window, cx)));
         subs.push(cx.subscribe_in(&pane2, window, move |this, _, ev, window, cx| pane_handler(this, ev, window, cx)));
@@ -469,6 +470,11 @@ impl Workspace {
                 cx.notify();
             }
             TestRunnerEvent::InstallPackage(package) => this.pip_install(package.clone(), window, cx),
+            TestRunnerEvent::ShowResults => {
+                this.bottom = true;
+                this.bottom_view = BottomView::Tests;
+                cx.notify();
+            }
         }));
         subs.push(cx.subscribe(&debug_panel, |this, _, ev, cx| match ev {
             crate::debug_panel::DebugPanelEvent::ShowTerminal => {
@@ -1170,7 +1176,7 @@ impl Workspace {
                 AfterEnv::Run(path, settings) => self.run_file(path, settings, window, cx),
                 AfterEnv::Debug(path, settings) => self.debug_file(path, settings, window, cx),
                 AfterEnv::PipInstall(package) => self.pip_install(package, window, cx),
-                AfterEnv::Tests(fw, path, items) => self.run_tests(fw, path, items, window, cx),
+                AfterEnv::Tests(fw, path, items, debug) => self.run_tests(fw, path, items, debug, window, cx),
             }
         }
         cx.notify();
@@ -2554,11 +2560,12 @@ impl Workspace {
         })
         .detach();
     }
-    /// ▶ in the gutter / Ctrl+Shift+F10: save everything, then run `items` of `path` (all of
-    /// its tests when empty) with the picked run configuration's variables.
-    fn run_tests(&mut self, fw: Framework, path: PathBuf, items: Vec<TestItem>, window: &mut Window, cx: &mut Context<Self>) {
+    /// ▶ in the gutter / Ctrl+Shift+F10 (Ctrl+Shift+F9 under the debugger): save everything,
+    /// then run `items` of `path` (all of its tests when empty) with the picked run
+    /// configuration's variables.
+    fn run_tests(&mut self, fw: Framework, path: PathBuf, items: Vec<TestItem>, debug: bool, window: &mut Window, cx: &mut Context<Self>) {
         if fw == Framework::Pytest && !self.ensure_python_env(cx) {
-            self.after_env.push(AfterEnv::Tests(fw, path, items));
+            self.after_env.push(AfterEnv::Tests(fw, path, items, debug));
             return;
         }
         let mut env = Vec::new();
@@ -2571,7 +2578,7 @@ impl Workspace {
         if let Some(config) = self.selected_config() {
             env.extend(config.env_vars(&self.root));
         }
-        let request = TestRequest { framework: fw, file: path, items, env, path_dirs };
+        let request = TestRequest { framework: fw, file: path, items, env, path_dirs, debug };
         self.start_tests(Some(request), window, cx);
     }
 
@@ -2596,9 +2603,18 @@ impl Workspace {
     /// Ctrl+Shift+F10: the test at the caret, the file's tests when the caret isn't in one,
     /// the last run again outside a test file.
     fn run_tests_at_caret(&mut self, _: &RunTestsAtCaret, window: &mut Window, cx: &mut Context<Self>) {
+        self.tests_at_caret(false, window, cx);
+    }
+
+    /// Ctrl+Shift+F9: the test at the caret (or the file's tests) under the debugger.
+    fn debug_tests_at_caret(&mut self, _: &DebugTestsAtCaret, window: &mut Window, cx: &mut Context<Self>) {
+        self.tests_at_caret(true, window, cx);
+    }
+
+    fn tests_at_caret(&mut self, debug: bool, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.pane().read(cx).active_editor().and_then(|e| e.read(cx).tests_at_caret());
         match target {
-            Some((fw, path, items)) => self.run_tests(fw, path, items, window, cx),
+            Some((fw, path, items)) => self.run_tests(fw, path, items, debug, window, cx),
             None if self.test_runner.read(cx).run.is_some() => self.start_tests(None, window, cx),
             None => self.notify_user("No tests in this file (pytest, cargo test, Jest, Vitest, go test)", true, cx),
         }
@@ -4322,6 +4338,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::detach_action))
             .on_action(cx.listener(Self::debug_active))
             .on_action(cx.listener(Self::run_tests_at_caret))
+            .on_action(cx.listener(Self::debug_tests_at_caret))
             .on_action(cx.listener(Self::debug_resume))
             .on_action(cx.listener(Self::debug_step_over))
             .on_action(cx.listener(Self::debug_step_into))

@@ -80,12 +80,18 @@ pub fn scope_of_file(fw: Framework, file: &Path, root: &Path) -> String {
         Framework::Go => file.parent().map(|d| rel(d, root)).unwrap_or_default(),
         Framework::Cargo => {
             let Some(crate_dir) = find_up(file, root, "Cargo.toml") else { return String::new() };
-            let target = match file.strip_prefix(crate_dir.join("tests")) {
-                Ok(r) if r.components().count() == 1 => file.file_stem().unwrap_or_default().to_string_lossy().to_string(),
-                _ => String::new(),
-            };
-            format!("{}#{target}", rel(&crate_dir, root))
+            format!("{}#{}", rel(&crate_dir, root), cargo_target(file, root))
         }
+    }
+}
+
+/// The cargo test target a file's tests are in: "api" for tests/api.rs, "" for the crate's
+/// own unit tests.
+pub fn cargo_target(file: &Path, root: &Path) -> String {
+    let Some(crate_dir) = find_up(file, root, "Cargo.toml") else { return String::new() };
+    match file.strip_prefix(crate_dir.join("tests")) {
+        Ok(r) if r.components().count() == 1 => file.file_stem().unwrap_or_default().to_string_lossy().to_string(),
+        _ => String::new(),
     }
 }
 
@@ -338,13 +344,41 @@ pub struct TestCommand {
     pub report: Option<PathBuf>,
     /// The project root the results' paths are relative to.
     pub root: PathBuf,
+    /// The file whose tests these are.
+    pub file: PathBuf,
+}
+
+impl TestCommand {
+    /// cargo: what picks the test binary (`--test api`, `--lib`), before `--`.
+    pub fn cargo_build_args(&self) -> Vec<String> {
+        self.args.iter().skip(1).take_while(|a| *a != "--").cloned().collect()
+    }
+
+    /// cargo: what the test binary gets (the tests' names, `--exact`), after `--`.
+    pub fn filter_args(&self) -> Vec<String> {
+        self.args.iter().skip_while(|a| *a != "--").skip(1).cloned().collect()
+    }
+
+    /// go: the `-run` pattern, if the run picks tests.
+    pub fn go_run_pattern(&self) -> Option<String> {
+        self.args.iter().skip_while(|a| *a != "-run").nth(1).cloned()
+    }
 }
 
 /// The command for `items` of `file` (all of the file's tests when empty). `report` is a
 /// fresh file name the runner may write its report to.
 pub fn command(fw: Framework, file: &Path, root: &Path, items: &[TestItem], report: &Path) -> Result<TestCommand, String> {
     let rel = rel(file, root);
-    let base = |program: PathBuf, args: Vec<String>, cwd: PathBuf, report: Option<PathBuf>| TestCommand { framework: fw, program, args, cwd, env: Vec::new(), report, root: root.to_path_buf() };
+    let base = |program: PathBuf, args: Vec<String>, cwd: PathBuf, report: Option<PathBuf>| TestCommand {
+        framework: fw,
+        program,
+        args,
+        cwd,
+        env: Vec::new(),
+        report,
+        root: root.to_path_buf(),
+        file: file.to_path_buf(),
+    };
     match fw {
         Framework::Pytest => {
             let python = crate::python_env::interpreter(root).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
@@ -628,6 +662,96 @@ pub fn parse_jest(json: &str, root: &Path) -> Vec<TestResult> {
     out
 }
 
+/// The results of a run under the debugger: from the report file (pytest, Jest, Vitest), else
+/// from the program's output in the debug console (the test binary's text for cargo, `go
+/// test -v`'s for Go).
+pub fn parse_debug(cmd: &TestCommand, output: &str) -> Vec<TestResult> {
+    match cmd.framework {
+        Framework::Cargo => {
+            // The binary runs alone: no "Running tests\api.rs" line names its target. Its output
+            // is in the report file when the debugger could put it there.
+            let target = cargo_target(&cmd.file, &cmd.root);
+            let read = |p: PathBuf| std::fs::read_to_string(p).ok().filter(|t| !t.trim().is_empty());
+            let text = cmd.report.clone().and_then(read).unwrap_or_else(|| output.to_string());
+            let mut results = parse_cargo(&text);
+            if results.is_empty() {
+                // Only libtest's `--logfile`: outcomes without messages.
+                results = cmd.report.as_ref().and_then(|r| read(r.with_extension("log"))).map(|l| parse_cargo_logfile(&l)).unwrap_or_default();
+            }
+            results.into_iter().map(|r| TestResult { target: target.clone(), ..r }).collect()
+        }
+        Framework::Go => parse_go_verbose(output),
+        _ => parse(cmd, output),
+    }
+}
+
+/// libtest's `--logfile`: "ok a::b", "failed a::c", "ignored a::d".
+pub fn parse_cargo_logfile(text: &str) -> Vec<TestResult> {
+    text.lines()
+        .filter_map(|line| {
+            let (verdict, key) = line.trim().split_once(' ')?;
+            let outcome = match verdict {
+                "ok" => Outcome::Passed,
+                "failed" => Outcome::Failed,
+                "ignored" => Outcome::Skipped,
+                _ => return None,
+            };
+            let key = key.trim().to_string();
+            let (group, name) = key.rsplit_once("::").map(|(g, n)| (g.to_string(), n.to_string())).unwrap_or_else(|| (String::new(), key.clone()));
+            Some(TestResult { key, name, group, outcome, ms: None, message: String::new(), file: None, line: None, target: String::new() })
+        })
+        .collect()
+}
+
+/// `go test -v`'s text: "=== RUN   TestX", the test's log lines, "--- FAIL: TestX (0.01s)".
+pub fn parse_go_verbose(output: &str) -> Vec<TestResult> {
+    let mut out: Vec<TestResult> = Vec::new();
+    let mut logs: std::collections::HashMap<String, String> = Default::default();
+    let mut current: Option<String> = None;
+    for line in output.lines() {
+        let t = line.trim_start();
+        if let Some(name) = t.strip_prefix("=== RUN").or_else(|| t.strip_prefix("=== CONT")).or_else(|| t.strip_prefix("=== PAUSE")) {
+            current = Some(name.trim().to_string());
+            continue;
+        }
+        let verdict = [("--- PASS: ", Outcome::Passed), ("--- FAIL: ", Outcome::Failed), ("--- SKIP: ", Outcome::Skipped)].into_iter().find_map(|(p, o)| t.strip_prefix(p).map(|rest| (rest, o)));
+        if let Some((rest, outcome)) = verdict {
+            let (name, time) = rest.split_once(" (").unwrap_or((rest, ""));
+            let name = name.trim().to_string();
+            let ms = time.trim_end_matches(')').trim_end_matches('s').parse::<f64>().ok().map(|s| (s * 1000.0).round() as u64);
+            let message = logs.remove(&name).unwrap_or_default().trim_end().to_string();
+            let loc = message.lines().find_map(|l| {
+                let (file, rest) = l.trim().split_once(".go:")?;
+                let line: usize = rest.split(':').next()?.parse().ok()?;
+                Some((format!("{file}.go"), line.saturating_sub(1)))
+            });
+            let group = name.split_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
+            out.push(TestResult {
+                key: name.clone(),
+                name,
+                group,
+                outcome,
+                ms,
+                message,
+                file: loc.as_ref().map(|(f, _)| f.clone()),
+                line: loc.map(|(_, l)| l),
+                target: String::new(),
+            });
+            continue;
+        }
+        if matches!(t, "PASS" | "FAIL") || t.starts_with("ok ") || t.starts_with("FAIL\t") || t.starts_with("exit status") {
+            current = None;
+            continue;
+        }
+        if let Some(name) = &current {
+            let log = logs.entry(name.clone()).or_default();
+            log.push_str(line);
+            log.push('\n');
+        }
+    }
+    out
+}
+
 /// `go test -json`: one event per line.
 pub fn parse_go(output: &str) -> Vec<TestResult> {
     let mut out: Vec<TestResult> = Vec::new();
@@ -763,6 +887,28 @@ tests\test_a.py:11: AssertionError</failure></testcase>
         assert_eq!((r[0].group.as_str(), r[0].name.as_str(), r[0].target.as_str()), ("math::tests", "adds", ""));
         let api = parse_cargo("     Running tests\\api.rs (target\\debug\\deps\\api-2.exe)\ntest round_trip ... ok\n");
         assert_eq!((api[0].key.as_str(), api[0].target.as_str()), ("round_trip", "api"));
+    }
+
+    #[test]
+    fn reads_go_verbose_and_debug_output() {
+        let text = "=== RUN   TestAdd\n    math_test.go:12: got 3, want 4\n--- FAIL: TestAdd (0.01s)\n=== RUN   TestSub\n--- PASS: TestSub (0.00s)\n=== RUN   TestLater\n    math_test.go:20: not now\n--- SKIP: TestLater (0.00s)\nFAIL\n";
+        let r = parse_go_verbose(text);
+        assert_eq!(r.iter().map(|t| (t.key.as_str(), t.outcome)).collect::<Vec<_>>(), [("TestAdd", Outcome::Failed), ("TestSub", Outcome::Passed), ("TestLater", Outcome::Skipped)]);
+        assert_eq!((r[0].file.as_deref(), r[0].line, r[0].ms, r[0].message.trim()), (Some("math_test.go"), Some(11), Some(10), "math_test.go:12: got 3, want 4"));
+        // cargo under the debugger: the test binary's own output, its target from the file.
+        let root = std::env::temp_dir().join(format!("graphyne-dbgparse-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "").unwrap();
+        let cmd = command(Framework::Cargo, &root.join("tests").join("api.rs"), &root, &[], &root.join("r")).unwrap();
+        assert_eq!((cmd.cargo_build_args(), cmd.filter_args()), (vec!["--test".to_string(), "api".to_string()], Vec::<String>::new()));
+        let r = parse_debug(&cmd, "running 1 test\ntest round_trip ... ok\n");
+        assert_eq!((r[0].key.as_str(), r[0].target.as_str()), ("round_trip", "api"));
+        let one = TestItem { name: "adds".into(), key: "math::tests::adds".into(), line: 0, group: false };
+        let lib = command(Framework::Cargo, &root.join("src").join("math.rs"), &root, &[one], &root.join("r")).unwrap();
+        assert_eq!((lib.cargo_build_args(), lib.filter_args()), (Vec::<String>::new(), vec!["math::tests::adds".to_string(), "--exact".to_string()]));
+        let go = command(Framework::Go, &root.join("m_test.go"), &root, &[TestItem { name: "TestA".into(), key: "TestA".into(), line: 0, group: false }], &root.join("r")).unwrap();
+        assert_eq!(go.go_run_pattern().as_deref(), Some("^(TestA)$"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

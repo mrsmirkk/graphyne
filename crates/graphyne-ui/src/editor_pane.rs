@@ -62,7 +62,7 @@ pub enum PaneEvent {
     /// An editor's caret jumped away from (path, row, column).
     Jumped(PathBuf, usize, usize),
     PipInstall(String),
-    RunTests(graphyne_core::testing::Framework, PathBuf, Vec<graphyne_core::testing::TestItem>),
+    RunTests(graphyne_core::testing::Framework, PathBuf, Vec<graphyne_core::testing::TestItem>, bool),
 }
 
 pub struct EditorPane {
@@ -556,7 +556,7 @@ impl EditorPane {
                 }
             }
             EditorEvent::PipInstall(p) => cx.emit(PaneEvent::PipInstall(p.clone())),
-            EditorEvent::RunTests(fw, path, items) => cx.emit(PaneEvent::RunTests(*fw, path.clone(), items.clone())),
+            EditorEvent::RunTests(fw, path, items, debug) => cx.emit(PaneEvent::RunTests(*fw, path.clone(), items.clone(), *debug)),
         }));
         editor
     }

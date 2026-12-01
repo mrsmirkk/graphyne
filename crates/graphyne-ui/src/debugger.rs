@@ -67,12 +67,22 @@ impl Status {
     }
 }
 
+/// Tests under the debugger: the test runner's command, and which run of the Tests panel it is.
+#[derive(Clone, Debug)]
+pub struct TestDebug {
+    pub run_id: u64,
+    pub title: String,
+    pub command: graphyne_core::testing::TestCommand,
+}
+
 pub struct Session {
     pub client: Option<Arc<DapClient>>,
     pub title: SharedString,
     pub file: PathBuf,
     /// The run configuration's arguments, variables and folder (restart keeps them).
     pub settings: Option<graphyne_core::run_config::RunSettings>,
+    /// Tests, not the file as a program (restart runs them again).
+    pub tests: Option<TestDebug>,
     pub adapter: String,
     pub status: Status,
     pub thread_id: Option<i64>,
@@ -338,11 +348,21 @@ impl Debugger {
     // ------------------------------------------------------------------ session lifecycle
 
     pub fn start(&mut self, file: PathBuf, settings: Option<graphyne_core::run_config::RunSettings>, cx: &mut Context<Self>) {
+        self.launch(file, settings, None, cx);
+    }
+
+    /// Debug tests: the test runner itself, picked down to the tests.
+    pub fn start_tests(&mut self, tests: TestDebug, cx: &mut Context<Self>) {
+        self.launch(tests.command.file.clone(), None, Some(tests), cx);
+    }
+
+    fn launch(&mut self, file: PathBuf, settings: Option<graphyne_core::run_config::RunSettings>, tests: Option<TestDebug>, cx: &mut Context<Self>) {
         if let Some(client) = self.live_client() {
             client.kill();
         }
-        let title: SharedString = match &settings {
-            Some(s) if !s.label.is_empty() => s.label.clone().into(),
+        let title: SharedString = match (&tests, &settings) {
+            (Some(t), _) => t.title.clone().into(),
+            (None, Some(s)) if !s.label.is_empty() => s.label.clone().into(),
             _ => file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into(),
         };
         self.session = Some(Session {
@@ -350,6 +370,7 @@ impl Debugger {
             title,
             file: file.clone(),
             settings: settings.clone(),
+            tests: tests.clone(),
             adapter: String::new(),
             status: Status::Starting("Resolving debug adapter…".into()),
             thread_id: None,
@@ -382,7 +403,15 @@ impl Debugger {
             }
         });
         let task = cx.spawn(async move |this, cx| {
-            let resolved = cx.background_spawn(async move { adapters::resolve_with_progress(&file, &root, &|text| drop(tx.send(text.to_string()))) }).await;
+            let resolved = cx
+                .background_spawn(async move {
+                    let progress = |text: &str| drop(tx.send(text.to_string()));
+                    match &tests {
+                        Some(t) => adapters::resolve_test(&t.command, &t.title, &progress),
+                        None => adapters::resolve_with_progress(&file, &root, &progress),
+                    }
+                })
+                .await;
             let mut r = match resolved {
                 Ok(r) => r,
                 Err(err) => {
@@ -736,9 +765,17 @@ impl Debugger {
     }
 
     pub fn restart(&mut self, cx: &mut Context<Self>) {
-        let Some((file, settings)) = self.session.as_ref().map(|s| (s.file.clone(), s.settings.clone())) else { return };
+        let Some((file, settings, tests)) = self.session.as_ref().map(|s| (s.file.clone(), s.settings.clone(), s.tests.clone())) else { return };
         self.stop(cx);
-        self.start(file, settings, cx);
+        self.launch(file, settings, tests, cx);
+    }
+
+    /// The program's output so far (stdout and stderr in the debug console).
+    pub fn program_output(&self) -> String {
+        self.session
+            .as_ref()
+            .map(|s| s.console.iter().filter(|(cat, _)| matches!(cat.as_ref(), "stdout" | "stderr")).map(|(_, t)| t.as_str()).collect())
+            .unwrap_or_default()
     }
 
     pub fn evaluate(&mut self, expression: String, cx: &mut Context<Self>) {

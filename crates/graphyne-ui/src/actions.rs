@@ -30,6 +30,7 @@ actions!(
         FocusEditor,
         DebugActive,
         RunTestsAtCaret,
+        DebugTestsAtCaret,
         DebugResume,
         DebugStepOver,
         DebugStepInto,

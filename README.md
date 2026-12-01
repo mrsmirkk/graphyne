@@ -158,6 +158,10 @@ single portable `.exe`.
   with a link to its line, and the run's output; **Rerun**, **Rerun Failed** and **Stop**.
   After a run the gutter shows ✓ / ✗. Tests get the picked run configuration's environment
   variables (and `.env`). pytest missing in the project's Python? One click installs it.
+- **Debug a test**: right-click its ▶ → **Debug**, or `Ctrl+Shift+F9` for the test at the caret.
+  The test runner itself runs under the debugger (pytest under debugpy, `cargo test`'s binary
+  under LLDB, Jest / Vitest under js-debug, `go test` under Delve), so breakpoints inside tests
+  stop, and the results reach the Tests panel when the session ends. Timeouts are off meanwhile.
 - **Live preview** for HTML/CSS: a local server on `127.0.0.1` that reloads the page on every save.
 - **Run presets** for auditing and reverse engineering: `cargo audit`, `clippy`, `nmap`,
   `gobuster`, `valgrind`, `strace`, `gdb` (only the installed ones are enabled).
@@ -418,7 +422,7 @@ Windows' order). `GRAPHYNE_STARTUP_TRACE=1` prints where start-up time goes.
 | New file / open file | `Alt+Insert` / `Ctrl+O` |
 | Settings | `Ctrl+,` |
 | Run current file | `Shift+F10` (or `Ctrl+R`) |
-| Run the test at the caret (or the file's tests) | `Ctrl+Shift+F10` |
+| Run / debug the test at the caret (or the file's tests) | `Ctrl+Shift+F10` / `Ctrl+Shift+F9` |
 | Debug / continue / step over / into / out / stop | `Shift+F9` / `F9` / `F8` / `F7` / `Shift+F8` / `Ctrl+F2` |
 | Toggle breakpoint / edit condition or logpoint | `Ctrl+F8` (or click the line number) / `Ctrl+Shift+F8` |
 | Go to definition / documentation / parameters | `Ctrl+B`, `F12` / `Ctrl+Q` / `Ctrl+P` |

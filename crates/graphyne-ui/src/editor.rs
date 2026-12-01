@@ -70,8 +70,8 @@ pub enum EditorEvent {
     PipInstall(String),
     /// The file changed on disk and the editor took the new text.
     Reloaded,
-    /// ▶ in the gutter: run these tests of the file.
-    RunTests(Framework, PathBuf, Vec<TestItem>),
+    /// ▶ in the gutter: run these tests of the file (under the debugger when `true`).
+    RunTests(Framework, PathBuf, Vec<TestItem>, bool),
 }
 
 /// The tests in the file: ▶ in the gutter, ✓ / ✗ after a run.
@@ -220,6 +220,8 @@ pub struct Editor {
     _debug_sub: Option<gpui::Subscription>,
     pub tests: Option<Arc<EditorTests>>,
     test_runner: Option<Entity<crate::test_runner::TestRunner>>,
+    /// Right click on ▶: Run / Debug for that test, at the mouse.
+    test_menu: Option<(TestItem, Point<Pixels>)>,
     _tests_sub: Option<gpui::Subscription>,
 }
 
@@ -294,6 +296,7 @@ impl Editor {
             _debug_sub: debug_sub,
             tests: None,
             test_runner: None,
+            test_menu: None,
             _tests_sub: None,
         };
         editor.lsp_init(cx);
@@ -972,7 +975,7 @@ impl Editor {
     }
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         let lsp_popup = self.lsp.actions.take().is_some() | self.lsp.hover.take().is_some() | self.lsp.signature.take().is_some();
-        if self.completion.take().is_some() | self.diff_popup.take().is_some() | self.bp_edit.take().is_some() | lsp_popup {
+        if self.completion.take().is_some() | self.diff_popup.take().is_some() | self.bp_edit.take().is_some() | self.test_menu.take().is_some() | lsp_popup {
             cx.notify();
             return;
         }
@@ -1395,6 +1398,20 @@ impl Editor {
     /// Right click on the line-number area: edit that line's breakpoint.
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = self.layout.as_ref() else { return };
+        // On ▶: Run / Debug that test.
+        let tests_x = layout.bounds.left() + layout.blame_width;
+        if event.position.x >= tests_x && event.position.x < tests_x + layout.test_width {
+            let row = layout.rows.iter().find_map(|r| match &r.kind {
+                RowKind::Line { row, .. } if event.position.y >= r.y && event.position.y < r.y + layout.line_height => Some(*row),
+                _ => None,
+            });
+            if let Some(item) = row.and_then(|row| self.tests.as_ref()?.items.iter().find(|i| i.line == row).cloned()) {
+                cx.stop_propagation();
+                self.test_menu = Some((item, event.position));
+                cx.notify();
+            }
+            return;
+        }
         if event.position.x >= layout.bounds.left() + layout.gutter_width - px(16. + FOLD_W) || event.position.x < layout.bounds.left() + layout.blame_width + layout.test_width {
             return;
         }
@@ -1471,6 +1488,62 @@ impl Editor {
                         .child(field("Condition", "pause only when true", edit.condition.clone()))
                         .child(field("Log message", "print {expr} and continue", edit.log.clone()))
                         .child(div().text_color(color(c::TEXT_DIM)).child("Enter — save · ↑↓ — switch field · Esc — cancel")),
+                ),
+            )
+            .with_priority(2),
+        )
+    }
+
+    /// Right click on ▶: Run / Debug the test.
+    fn render_test_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (item, anchor) = self.test_menu.clone()?;
+        let tests = self.tests.clone()?;
+        let path = self.path.clone()?;
+        let entity = cx.entity();
+        let row = |id: &'static str, ic: Icon, label: String, key: &'static str, debug: bool| {
+            let (entity, item, path) = (entity.clone(), item.clone(), path.clone());
+            let fw = tests.framework;
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(c::HOVER)))
+                .child(icon(ic, 14., color(c::GREEN)))
+                .child(div().flex_1().whitespace_nowrap().child(label))
+                .child(div().ml(px(16.)).text_color(color(c::TEXT_FAINT)).child(key))
+                .on_click(move |_, _, cx| {
+                    entity.update(cx, |e, cx| {
+                        e.test_menu = None;
+                        cx.emit(EditorEvent::RunTests(fw, path.clone(), vec![item.clone()], debug));
+                        cx.notify();
+                    })
+                })
+        };
+        let name = if item.name.chars().count() > 40 { format!("{}…", item.name.chars().take(39).collect::<String>()) } else { item.name.clone() };
+        Some(
+            deferred(
+                anchored().position(anchor + point(px(4.), px(4.))).snap_to_window_with_margin(px(8.)).child(
+                    div()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .p(px(4.))
+                        .flex()
+                        .flex_col()
+                        .bg(color(c::POPUP))
+                        .border_1()
+                        .border_color(color(c::POPUP_BORDER))
+                        .rounded(px(8.))
+                        .shadow_lg()
+                        .font_family(theme::fonts().ui)
+                        .text_size(px(theme::UI_TEXT))
+                        .text_color(color(c::TEXT))
+                        .child(row("test-menu-run", Icon::Play, format!("Run \u{2018}{name}\u{2019}"), "Ctrl+Shift+F10", false))
+                        .child(row("test-menu-debug", Icon::Bug, format!("Debug \u{2018}{name}\u{2019}"), "Ctrl+Shift+F9", true)),
                 ),
             )
             .with_priority(2),
@@ -1727,6 +1800,7 @@ impl Editor {
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_top = None;
+        self.test_menu = None;
         window.focus(&self.focus_handle);
         self.completion = None;
         self.usages = None;
@@ -1756,7 +1830,7 @@ impl Editor {
                 });
                 if let (Some(row), Some(tests), Some(path)) = (row, self.tests.clone(), self.path.clone()) {
                     if let Some(item) = tests.items.iter().find(|i| i.line == row) {
-                        cx.emit(EditorEvent::RunTests(tests.framework, path, vec![item.clone()]));
+                        cx.emit(EditorEvent::RunTests(tests.framework, path, vec![item.clone()], false));
                     }
                 }
                 return;
@@ -3406,6 +3480,7 @@ impl Render for Editor {
         let completion = self.render_completion(window, cx);
         let diff_popup = self.render_diff_popup(cx);
         let bp_editor = self.render_bp_editor(cx);
+        let test_menu = self.render_test_menu(cx);
         let find_bar = self.render_find_bar(cx);
         let blame_hover = self.render_blame_hover();
         let prompt = self.render_prompt(cx);
@@ -3502,6 +3577,7 @@ impl Render for Editor {
             .children(completion)
             .children(diff_popup)
             .children(bp_editor)
+            .children(test_menu)
             .children(find_bar)
             .children(blame_hover)
             .children(prompt)

@@ -4,9 +4,10 @@
 
 use crate::assets::Icon;
 use crate::components::{icon, island, island_header, tooltip};
+use crate::debugger::{Debugger, Status, TestDebug};
 use crate::theme::{self, c, color};
 use gpui::prelude::*;
-use gpui::{Context, EventEmitter, SharedString, Task, UniformListScrollHandle, Window, div, px, uniform_list};
+use gpui::{Context, Entity, EventEmitter, SharedString, Subscription, Task, UniformListScrollHandle, Window, div, px, uniform_list};
 use graphyne_core::testing::{self, Framework, Outcome, TestCommand, TestItem, TestResult};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,8 @@ pub struct TestRequest {
     pub env: Vec<(String, String)>,
     /// Folders put first on PATH (the project's Python environment).
     pub path_dirs: Vec<PathBuf>,
+    /// Under the debugger (it stops at breakpoints in the tests).
+    pub debug: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +65,8 @@ pub enum TestRunnerEvent {
     OpenAt(PathBuf, usize),
     ShowTerminal,
     InstallPackage(String),
+    /// A run under the debugger ended: show its results.
+    ShowResults,
 }
 
 enum Msg {
@@ -93,6 +98,10 @@ pub struct TestRunner {
     generation: u64,
     _task: Option<Task<()>>,
     output_scroll: UniformListScrollHandle,
+    debugger: Option<Entity<Debugger>>,
+    /// The run (generation) whose debug session is being watched.
+    debug_run: Option<u64>,
+    _debug_sub: Option<Subscription>,
 }
 
 impl EventEmitter<TestRunnerEvent> for TestRunner {}
@@ -110,7 +119,16 @@ impl TestRunner {
             generation: 0,
             _task: None,
             output_scroll: UniformListScrollHandle::new(),
+            debugger: None,
+            debug_run: None,
+            _debug_sub: None,
         }
+    }
+
+    /// The debugger that debugs tests (its session ending ends the run).
+    pub fn set_debugger(&mut self, debugger: Entity<Debugger>, cx: &mut Context<Self>) {
+        self._debug_sub = Some(cx.observe(&debugger, |t, d, cx| t.watch_debug(d, cx)));
+        self.debugger = Some(debugger);
     }
 
     pub fn is_running(&self) -> bool {
@@ -142,6 +160,7 @@ impl TestRunner {
 
     pub fn run(&mut self, request: TestRequest, cx: &mut Context<Self>) {
         self.kill();
+        self.debug_run = None;
         self.generation += 1;
         let generation = self.generation;
         let fw = request.framework;
@@ -186,6 +205,9 @@ impl TestRunner {
         cmd.env.extend(plain.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         cmd.env.extend(request.env.iter().cloned());
         run.output.push(format!("> {}", command_line(&cmd)).into());
+        if request.debug {
+            return self.start_debug(run, cmd, cx);
+        }
         run.command = Some(cmd.clone());
         self.run = Some(run);
         cx.emit(TestRunnerEvent::Started);
@@ -254,6 +276,81 @@ impl TestRunner {
         }));
     }
 
+    /// The run's tests under the debugger: the Debug panel shows the session; its end (watched
+    /// in [`Self::watch_debug`]) gives the results.
+    fn start_debug(&mut self, mut run: TestRun, mut cmd: TestCommand, cx: &mut Context<Self>) {
+        let Some(debugger) = self.debugger.clone() else { return };
+        if !run.request.path_dirs.is_empty() {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            if let Ok(joined) = std::env::join_paths(run.request.path_dirs.iter().cloned().chain(std::env::split_paths(&path))) {
+                cmd.env.push(("PATH".into(), joined.to_string_lossy().to_string()));
+            }
+        }
+        // cargo: the test binary's report goes to a file (see `adapters::resolve_test`).
+        if cmd.framework == Framework::Cargo && cmd.report.is_none() {
+            cmd.report = Some(std::env::temp_dir().join(format!("graphyne-tests-{}-{}.txt", std::process::id(), self.generation)));
+        }
+        run.output.push("Under the debugger: the session is in the Debug panel.".into());
+        run.command = Some(cmd.clone());
+        let tests = TestDebug { run_id: self.generation, title: run.title.clone(), command: cmd };
+        self.run = Some(run);
+        self.debug_run = Some(self.generation);
+        debugger.update(cx, |d, cx| d.start_tests(tests, cx));
+        cx.notify();
+    }
+
+    /// The debug session of the run changed: restarted (from the Debug panel) or ended.
+    fn watch_debug(&mut self, debugger: Entity<Debugger>, cx: &mut Context<Self>) {
+        let Some(id) = self.debug_run else { return };
+        let (live, status, output) = {
+            let d = debugger.read(cx);
+            match d.session.as_ref().filter(|s| s.tests.as_ref().is_some_and(|t| t.run_id == id)) {
+                Some(s) => (s.status.is_live(), Some(s.status.clone()), d.program_output()),
+                // Another session took its place.
+                None => (false, None, String::new()),
+            }
+        };
+        let running = self.is_running();
+        if live && !running {
+            if let Some(run) = self.run.as_mut() {
+                run.state = RunState::Running;
+                run.results.clear();
+                run.started = Instant::now();
+                run.elapsed = None;
+            }
+            cx.notify();
+            return;
+        }
+        if live || !running {
+            return;
+        }
+        let Some(cmd) = self.run.as_ref().and_then(|r| r.command.clone()) else { return };
+        let results = testing::parse_debug(&cmd, &output);
+        // What the output view shows: cargo's report file, else the debug console's output.
+        let read = |p: PathBuf| std::fs::read_to_string(p).ok().filter(|t| !t.trim().is_empty());
+        let shown = match (&cmd.report, cmd.framework) {
+            (Some(report), Framework::Cargo) => read(report.clone()).or_else(|| read(report.with_extension("log"))).unwrap_or_default(),
+            _ => output,
+        };
+        if let Some(report) = &cmd.report {
+            let _ = std::fs::remove_file(report);
+            let _ = std::fs::remove_file(report.with_extension("log"));
+        }
+        if let Some(run) = self.run.as_mut() {
+            run.output.extend(shown.lines().map(|l| SharedString::from(l.to_string())));
+        }
+        let (code, error) = match status {
+            Some(Status::Exited(c)) => (Some(c as i32), None),
+            Some(Status::Failed(e)) => (None, Some(e)),
+            _ => {
+                self.stopping = true;
+                (None, None)
+            }
+        };
+        self.finish(id, results, code, error, cx);
+        cx.emit(TestRunnerEvent::ShowResults);
+    }
+
     fn finish(&mut self, generation: u64, results: Vec<TestResult>, code: Option<i32>, error: Option<String>, cx: &mut Context<Self>) {
         if generation != self.generation {
             return;
@@ -286,6 +383,8 @@ impl TestRunner {
             RunState::Failed("pytest isn't installed in the project's Python".into())
         } else if run.request.framework == Framework::Cargo && (output.contains("could not compile") || output.contains("error[E")) {
             RunState::Failed("The tests didn't compile (see the output)".into())
+        } else if run.request.debug {
+            RunState::Failed("No test results: see the Debug panel and its terminal tab".into())
         } else {
             match code {
                 Some(0) | None => RunState::Failed("No tests ran".into()),
@@ -323,11 +422,19 @@ impl TestRunner {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        if self.is_running() {
-            self.stopping = true;
-            self.kill();
-            cx.notify();
+        if !self.is_running() {
+            return;
         }
+        if self.debug_run.is_some() {
+            // The session's end finishes the run.
+            if let Some(d) = self.debugger.clone() {
+                d.update(cx, |d, cx| d.stop(cx));
+            }
+            return;
+        }
+        self.stopping = true;
+        self.kill();
+        cx.notify();
     }
 
     /// End the running process and what it started (cargo's test binaries).
@@ -523,6 +630,7 @@ impl Render for TestRunner {
         let (passed, failed, skipped) = (run.count(Outcome::Passed), run.count(Outcome::Failed), run.count(Outcome::Skipped));
         let time = run.elapsed.map(duration_label);
         let (status_text, status_color) = match &run.state {
+            RunState::Running if run.request.debug => ("Debugging…".to_string(), c::YELLOW),
             RunState::Running => ("Running…".to_string(), c::YELLOW),
             RunState::Stopped => ("Stopped".to_string(), c::TEXT_DIM),
             RunState::Failed(e) => (e.clone(), c::RED),
@@ -704,6 +812,7 @@ impl Render for TestRunner {
                     match r.outcome {
                         Outcome::Passed => "Passed".to_string(),
                         Outcome::Skipped => "Skipped".to_string(),
+                        Outcome::Failed if run.request.debug => "Failed: its output is in the debug session's terminal tab".to_string(),
                         Outcome::Failed => "Failed (the runner gave no details)".to_string(),
                     }
                 } else {

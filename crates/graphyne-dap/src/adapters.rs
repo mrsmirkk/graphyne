@@ -3,6 +3,7 @@
 
 use crate::client::Transport;
 use graphyne_core::LanguageId;
+use graphyne_core::testing::{Framework, TestCommand};
 use graphyne_core::toolchain::hidden_command;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -396,6 +397,131 @@ pub fn resolve_with_progress(file: &Path, root: &Path, progress: &dyn Fn(&str)) 
     }
 }
 
+/// Debug tests: the test runner itself under the language's debugger, picked down to `cmd`'s
+/// tests (`graphyne_core::testing::command`). pytest runs as debugpy's module, Jest / Vitest
+/// under js-debug, cargo's test binary under LLDB (its output in the debug console, where the
+/// results are read from), `go test` through Delve's test mode. Timeouts are off: a test that
+/// waits at a breakpoint mustn't fail for it.
+pub fn resolve_test(cmd: &TestCommand, title: &str, progress: &dyn Fn(&str)) -> Result<Resolved, String> {
+    if let Some(report) = &cmd.report {
+        let _ = std::fs::remove_file(report);
+    }
+    let mut r = match cmd.framework {
+        Framework::Pytest => {
+            let mut r = python(&cmd.file, &cmd.cwd, title, &cmd.root, progress)?;
+            let launch = r.launch.as_object_mut().ok_or("bad launch")?;
+            launch.remove("program");
+            launch.insert("module".into(), json!("pytest"));
+            launch.insert("args".into(), json!(cmd.args.iter().skip(2).collect::<Vec<_>>()));
+            r
+        }
+        Framework::Jest | Framework::Vitest => {
+            let lang = if cmd.file.extension().is_some_and(|e| e.to_string_lossy().starts_with('t')) { LanguageId::TypeScript } else { LanguageId::JavaScript };
+            let mut r = node(&cmd.file, &cmd.cwd, title, lang)?;
+            let (script, rest) = cmd.args.split_first().ok_or("no test runner script")?;
+            let mut args: Vec<String> = rest.to_vec();
+            if cmd.framework == Framework::Jest {
+                // One process (no workers) and no 5-second limit while paused.
+                args.extend(["--runInBand".into(), "--testTimeout=86400000".into()]);
+            } else {
+                args.push("--testTimeout=0".into());
+            }
+            let launch = r.launch.as_object_mut().ok_or("bad launch")?;
+            launch.insert("program".into(), json!(script));
+            launch.insert("args".into(), json!(args));
+            // Vitest runs the tests in child processes.
+            launch.insert("autoAttachChildProcesses".into(), json!(true));
+            r
+        }
+        Framework::Cargo => {
+            need("cargo", LanguageId::Rust)?;
+            progress("Building the tests with cargo…");
+            let exe = cargo_test_binary(&cmd.cwd, &cmd.cargo_build_args())?;
+            let (name, program, args, transport) = lldb_adapter(progress)?;
+            let mut launch = lldb_launch(name, title, &exe, &cmd.cwd, "rust");
+            let mut test_args = cmd.filter_args();
+            test_args.push("--test-threads=1".into());
+            if let Some(report) = &cmd.report {
+                // libtest's own list of outcomes ("ok a::b", "failed a::c"): the results, whatever
+                // happens to the program's output.
+                let log = report.with_extension("log");
+                let _ = std::fs::remove_file(&log);
+                test_args.extend(["--logfile".into(), log.to_string_lossy().to_string()]);
+            }
+            if let Some(l) = launch.as_object_mut() {
+                l.insert("args".into(), json!(test_args));
+                // The report (with the failures' messages) to a file when the debugger can.
+                if let (Some(report), true) = (&cmd.report, name == "codelldb") {
+                    l.insert("stdio".into(), json!([null, report, null]));
+                }
+            }
+            Resolved { name, adapter_id: "lldb", program, args, env: Vec::new(), transport, cwd: cmd.cwd.clone(), launch }
+        }
+        Framework::Go => {
+            let mut r = go(&cmd.file, &cmd.cwd, title, progress)?;
+            let mut args = vec!["-test.v".to_string(), "-test.timeout=0".into()];
+            if let Some(pattern) = cmd.go_run_pattern() {
+                args.extend(["-test.run".into(), pattern]);
+            }
+            let launch = r.launch.as_object_mut().ok_or("bad launch")?;
+            launch.insert("mode".into(), json!("test"));
+            launch.insert("program".into(), json!(cmd.cwd));
+            launch.insert("args".into(), json!(args));
+            r
+        }
+    };
+    if let Some(launch) = r.launch.as_object_mut() {
+        launch.insert("cwd".into(), json!(cmd.cwd));
+        if !cmd.env.is_empty() {
+            let env = launch.entry("env").or_insert_with(|| json!({}));
+            if let Some(env) = env.as_object_mut() {
+                for (k, v) in &cmd.env {
+                    env.insert(k.clone(), json!(v));
+                }
+            }
+        }
+    }
+    Ok(r)
+}
+
+/// `cargo test --no-run`: build the test binaries and pick the one `build_args` mean (`--test
+/// api` → api's; else the library's unit tests, then a binary's).
+fn cargo_test_binary(crate_dir: &Path, build_args: &[String]) -> Result<PathBuf, String> {
+    let out = hidden_command("cargo")
+        .args(["test", "--no-run", "--message-format=json-render-diagnostics"])
+        .args(build_args)
+        .current_dir(crate_dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("cargo: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("cargo test --no-run failed:\n{}", err.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")));
+    }
+    pick_test_binary(&String::from_utf8_lossy(&out.stdout), build_args).ok_or_else(|| "cargo built no test binary for this file".to_string())
+}
+
+fn pick_test_binary(json_lines: &str, build_args: &[String]) -> Option<PathBuf> {
+    // (target name, kinds, executable) of the test builds.
+    let tests: Vec<(String, Vec<String>, PathBuf)> = json_lines
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["reason"] == "compiler-artifact" && v["profile"]["test"] == true)
+        .filter_map(|v| {
+            let exe = PathBuf::from(v["executable"].as_str()?);
+            let name = v["target"]["name"].as_str()?.to_string();
+            let kinds = v["target"]["kind"].as_array()?.iter().filter_map(|k| k.as_str().map(str::to_string)).collect();
+            Some((name, kinds, exe))
+        })
+        .collect();
+    let wanted = build_args.iter().skip_while(|a| *a != "--test").nth(1);
+    let pick = match wanted {
+        Some(name) => tests.iter().find(|(n, k, _)| n == name && k.iter().any(|k| k == "test")),
+        None => tests.iter().find(|(_, k, _)| k.iter().any(|k| k.ends_with("lib"))).or_else(|| tests.iter().find(|(_, k, _)| k.iter().any(|k| k == "bin"))),
+    };
+    pick.map(|(_, _, exe)| exe.clone())
+}
+
 /// The CodeLLDB release Graphyne downloads on first use (Vadim Chugunov, MIT: LLDB with Rust
 /// support and a DAP adapter, from its VS Code package), and its SHA-256 (as GitHub lists it).
 const CODELLDB_VERSION: &str = "1.12.3";
@@ -743,4 +869,25 @@ fn go(file: &Path, dir: &Path, title: &str, progress: &dyn Fn(&str)) -> Result<R
             "outputMode": "remote", "output": std::env::temp_dir().join(if cfg!(windows) { "graphyne-debug-go.exe" } else { "graphyne-debug-go" })
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_the_test_binary_of_the_file() {
+        let lines = [
+            r#"{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"demo"},"profile":{"test":false},"executable":null}"#,
+            r#"{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"demo"},"profile":{"test":true},"executable":"t/demo-1.exe"}"#,
+            r#"{"reason":"compiler-artifact","target":{"kind":["bin"],"name":"demo"},"profile":{"test":true},"executable":"t/demo-2.exe"}"#,
+            r#"{"reason":"compiler-artifact","target":{"kind":["test"],"name":"api"},"profile":{"test":true},"executable":"t/api-3.exe"}"#,
+            r#"{"reason":"build-finished","success":true}"#,
+        ]
+        .join("\n");
+        assert_eq!(pick_test_binary(&lines, &["--test".into(), "api".into()]), Some(PathBuf::from("t/api-3.exe")));
+        assert_eq!(pick_test_binary(&lines, &["--lib".into()]), Some(PathBuf::from("t/demo-1.exe")));
+        assert_eq!(pick_test_binary(&lines, &[]), Some(PathBuf::from("t/demo-1.exe")));
+        assert_eq!(pick_test_binary(&lines, &["--test".into(), "other".into()]), None);
+    }
 }
