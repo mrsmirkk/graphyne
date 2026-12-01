@@ -353,7 +353,8 @@ pub fn command(fw: Framework, file: &Path, root: &Path, items: &[TestItem], repo
             let mut args = vec![
                 "-m".into(),
                 "pytest".into(),
-                format!("--rootdir={}", root.display()),
+                // It runs in the project folder.
+                "--rootdir=.".into(),
                 "-o".into(),
                 "junit_family=xunit1".into(),
                 format!("--junitxml={}", report.display()),
@@ -472,12 +473,28 @@ pub fn parse_junit(xml: &str) -> Vec<TestResult> {
             None => (Outcome::Passed, String::new()),
         };
         let ms = case.attribute("time").and_then(|t| t.parse::<f64>().ok()).map(|s| (s * 1000.0).round() as u64);
-        let line = case.attribute("line").and_then(|l| l.parse().ok());
+        let mut line = case.attribute("line").and_then(|l| l.parse().ok());
         let group = match (&file, class.is_empty()) {
             (Some(f), false) => format!("{f} › {class}"),
             (Some(f), true) => f.clone(),
             (None, _) => classname.to_string(),
         };
+        let mut file = file;
+        // A failure: where it failed ("tests\test_a.py:12: AssertionError", the last such line
+        // in the test's own file), not where the test (or its first decorator) starts.
+        if outcome == Outcome::Failed {
+            let at = |l: &str| -> Option<(String, usize)> {
+                let (path, rest) = l.split_once(".py:")?;
+                let n: usize = rest.split(':').next()?.parse().ok()?;
+                rest.contains(": ").then(|| (format!("{}.py", path.trim()).replace('\\', "/"), n.saturating_sub(1)))
+            };
+            let spots: Vec<(String, usize)> = message.lines().filter_map(at).collect();
+            let own = spots.iter().rev().find(|(f, _)| file.as_deref() == Some(f.as_str()));
+            if let Some((f, n)) = own.or(spots.last()) {
+                file = Some(f.clone());
+                line = Some(*n);
+            }
+        }
         out.push(TestResult { key, name, group, outcome, ms, message, file, line, target: String::new() });
     }
     out
@@ -719,7 +736,9 @@ mod tests {
 <testcase classname="tests.test_a" name="test_add" file="tests/test_a.py" line="5" time="0.001" />
 <testcase classname="tests.test_a.TestUser" name="test_name[2]" file="tests/test_a.py" line="9" time="0.010"><failure message="assert 1 == 2">def test_name(self):
 &gt;       assert 1 == 2
-E       assert 1 == 2</failure></testcase>
+E       assert 1 == 2
+
+tests\test_a.py:11: AssertionError</failure></testcase>
 <testcase classname="tests.test_a" name="test_skip" file="tests/test_a.py" line="20" time="0"><skipped type="pytest.skip" message="not now">skipped</skipped></testcase>
 </testsuite></testsuites>"#;
         let r = parse_junit(xml);
@@ -729,7 +748,9 @@ E       assert 1 == 2</failure></testcase>
             ("tests/test_a.py::test_skip", Outcome::Skipped),
         ]);
         assert!(r[1].message.contains("> ") && r[1].message.contains("assert 1 == 2"));
-        assert_eq!((r[1].line, r[1].ms, r[1].group.as_str()), (Some(9), Some(10), "tests/test_a.py › TestUser"));
+        // The failure's line from the traceback, not the test's.
+        assert_eq!((r[1].file.as_deref(), r[1].line, r[1].ms, r[1].group.as_str()), (Some("tests/test_a.py"), Some(10), Some(10), "tests/test_a.py › TestUser"));
+        assert_eq!(r[0].line, Some(5));
     }
 
     #[test]
