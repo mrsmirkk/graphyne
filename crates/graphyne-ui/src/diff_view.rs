@@ -122,6 +122,11 @@ impl DiffView {
         view
     }
 
+    /// Two fixed texts (a stashed file, a Local History version), not the file against HEAD.
+    pub fn is_compare(&self) -> bool {
+        self.fixed.is_some()
+    }
+
     pub fn title(&self) -> SharedString {
         self.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into()
     }

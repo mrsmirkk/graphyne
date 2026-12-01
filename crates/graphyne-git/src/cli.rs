@@ -264,6 +264,127 @@ pub fn abort_merge(root: &Path, kind: MergeKind) -> Result<String> {
     Ok(format!("{} aborted", kind.noun()))
 }
 
+/// Copy a commit onto the current branch (`git cherry-pick`). Conflicts stop it like a merge
+/// does (the Git tab's banner); a commit whose changes the branch has already is skipped.
+pub fn cherry_pick(root: &Path, id: &str) -> Result<String> {
+    let short = &id[..7.min(id.len())];
+    match run(root, &["cherry-pick", id], None) {
+        Ok(_) => Ok(format!("Cherry-picked {short}")),
+        Err(e) if e.to_string().contains("is a merge") => Err(anyhow!("{short} is a merge commit: Graphyne cherry-picks ordinary commits only")),
+        Err(e) if e.to_string().contains("now empty") || e.to_string().contains("nothing to commit") => {
+            let _ = run(root, &["cherry-pick", "--skip"], None);
+            Err(anyhow!("Nothing to cherry-pick: this branch already has the changes of {short}"))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// A stash: `stash@{index}`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stash {
+    pub index: usize,
+    /// Its message, or "WIP: <the commit it was made on>".
+    pub message: String,
+    /// The branch it was made on.
+    pub branch: String,
+    /// Unix seconds.
+    pub time: i64,
+}
+
+impl Stash {
+    pub fn name(&self) -> String {
+        format!("stash@{{{}}}", self.index)
+    }
+}
+
+/// The stashes, newest first.
+pub fn stash_list(root: &Path) -> Result<Vec<Stash>> {
+    Ok(parse_stash_list(&run(root, &["stash", "list", "--format=%gd%x1f%gs%x1f%ct"], None)?))
+}
+
+fn parse_stash_list(out: &str) -> Vec<Stash> {
+    out.lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\u{1f}');
+            let (name, subject, time) = (parts.next()?, parts.next()?, parts.next()?);
+            let index = name.strip_prefix("stash@{")?.strip_suffix('}')?.parse().ok()?;
+            // "On main: message" or "WIP on main: 1a2b3c4 the commit's summary".
+            let (head, rest) = subject.split_once(": ").unwrap_or(("", subject));
+            let (wip, branch) = match head.strip_prefix("WIP on ") {
+                Some(b) => (true, b),
+                None => (false, head.strip_prefix("On ").unwrap_or(head)),
+            };
+            let message = if wip { format!("WIP: {}", rest.split_once(' ').map(|(_, s)| s).unwrap_or(rest)) } else { rest.to_string() };
+            Some(Stash { index, message, branch: branch.to_string(), time: time.trim().parse().unwrap_or(0) })
+        })
+        .collect()
+}
+
+/// Put every local change (new files too) away in a stash: the working tree is clean after.
+pub fn stash_push(root: &Path, message: &str) -> Result<String> {
+    let mut args = vec!["stash", "push", "--include-untracked"];
+    let message = message.trim();
+    if !message.is_empty() {
+        args.extend(["-m", message]);
+    }
+    let out = run(root, &args, None)?;
+    if out.contains("No local changes to save") {
+        return Err(anyhow!("No local changes to stash"));
+    }
+    Ok("Stashed the changes".into())
+}
+
+/// Bring a stash's changes back (`pop`: and drop it). With conflicts the files are marked C
+/// and the stash is kept.
+pub fn stash_apply(root: &Path, index: usize, pop: bool) -> Result<String> {
+    let name = format!("stash@{{{index}}}");
+    match run(root, &["stash", if pop { "pop" } else { "apply" }, &name], None) {
+        Ok(_) => Ok(if pop { "Applied the stash and dropped it".into() } else { "Applied the stash".into() }),
+        Err(e) => {
+            let conflicts = crate::status(root).map(|s| s.iter().any(|c| c.kind == ChangeKind::Conflicted)).unwrap_or(false);
+            if conflicts {
+                Err(anyhow!("The stash applied with conflicts: resolve the files marked C{}", if pop { " (the stash is kept)" } else { "" }))
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+/// Delete a stash.
+pub fn stash_drop(root: &Path, index: usize) -> Result<String> {
+    run(root, &["stash", "drop", &format!("stash@{{{index}}}")], None)?;
+    Ok("Dropped the stash".into())
+}
+
+/// The files a stash changes (new files it keeps too).
+pub fn stash_files(root: &Path, index: usize) -> Result<Vec<(String, ChangeKind)>> {
+    let out = run(root, &["stash", "show", "--name-status", "--include-untracked", &format!("stash@{{{index}}}")], None)?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let (status, path) = l.split_once('\t')?;
+            let kind = match status.chars().next()? {
+                'A' => ChangeKind::Added,
+                'D' => ChangeKind::Deleted,
+                'R' => ChangeKind::Renamed,
+                _ => ChangeKind::Modified,
+            };
+            // A rename lists "old\tnew".
+            Some((path.rsplit('\t').next().unwrap_or(path).to_string(), kind))
+        })
+        .collect())
+}
+
+/// A stashed file before and after the stash: (the commit it was made on, the stash).
+pub fn stash_file_texts(root: &Path, index: usize, rel: &str) -> (String, String) {
+    let show = |rev: String| run(root, &["show", &format!("{rev}:{rel}")], None).ok();
+    let before = show(format!("stash@{{{index}}}^1")).unwrap_or_default();
+    // New files a stash keeps are in its third parent.
+    let after = show(format!("stash@{{{index}}}")).or_else(|| show(format!("stash@{{{index}}}^3"))).unwrap_or_default();
+    (before, after)
+}
+
 /// One commit of a blame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlameCommit {
@@ -353,6 +474,82 @@ filename a.txt
         assert!(Arc::ptr_eq(&lines[0], &lines[1]));
         assert!(lines[2].is_uncommitted());
         assert!(!lines[0].is_uncommitted());
+    }
+
+    /// Stash, amend and cherry-pick with the real `git` in a temporary repository.
+    #[test]
+    fn stash_amend_and_cherry_pick() {
+        if git_exe().is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("graphyne-git-stash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| run(&dir, args, None).unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "core.autocrlf", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        crate::commit_paths(&dir, &["a.txt".into()], "First").unwrap();
+
+        // Stash a change and a new file; the tree is clean, the stash lists both.
+        assert!(stash_push(&dir, "").is_err(), "nothing to stash yet");
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        stash_push(&dir, "half done").unwrap();
+        assert!(crate::status(&dir).unwrap().is_empty());
+        let list = stash_list(&dir).unwrap();
+        assert_eq!((list.len(), list[0].message.as_str(), list[0].branch.as_str(), list[0].name()), (1, "half done", "main", "stash@{0}".to_string()));
+        let mut files = stash_files(&dir, 0).unwrap();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(files, [("a.txt".to_string(), ChangeKind::Modified), ("new.txt".to_string(), ChangeKind::Added)]);
+        assert_eq!(stash_file_texts(&dir, 0, "a.txt"), ("one\n".to_string(), "one\ntwo\n".to_string()));
+        assert_eq!(stash_file_texts(&dir, 0, "new.txt"), (String::new(), "new\n".to_string()));
+        // Apply keeps it, pop drops it.
+        stash_apply(&dir, 0, false).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "new\n");
+        assert_eq!(stash_list(&dir).unwrap().len(), 1);
+        git(&["checkout", "--", "a.txt"]);
+        std::fs::remove_file(dir.join("new.txt")).unwrap();
+        stash_apply(&dir, 0, true).unwrap();
+        assert!(stash_list(&dir).unwrap().is_empty());
+
+        // A stash that conflicts with a newer commit: files marked C, the stash kept.
+        stash_push(&dir, "conflicting").unwrap();
+        std::fs::write(dir.join("a.txt"), "one\nTWO\n").unwrap();
+        crate::commit_paths(&dir, &["a.txt".into()], "Second").unwrap();
+        let err = stash_apply(&dir, 0, true).unwrap_err().to_string();
+        assert!(err.contains("conflicts") && err.contains("kept"), "{err}");
+        assert!(crate::status(&dir).unwrap().iter().any(|c| c.kind == ChangeKind::Conflicted));
+        assert_eq!(stash_list(&dir).unwrap().len(), 1);
+        git(&["reset", "-q", "--hard"]);
+        let _ = std::fs::remove_file(dir.join("new.txt"));
+        stash_drop(&dir, 0).unwrap();
+        assert!(stash_list(&dir).unwrap().is_empty());
+
+        // Amend: the message only, then a forgotten file; still one commit after "First".
+        assert_eq!(crate::head_message(&dir).as_deref(), Some("Second"));
+        crate::commit_selection(&dir, &[], &[], "Second, better", true).unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        crate::commit_selection(&dir, &["b.txt".into()], &[], "", true).unwrap();
+        let log = crate::log(&dir, 10).unwrap();
+        assert_eq!(log.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["Second, better", "First"]);
+        assert!(crate::status(&dir).unwrap().is_empty());
+        assert!(!crate::head_pushed(&dir));
+
+        // Cherry-pick a commit of another branch; again: nothing left to pick.
+        git(&["switch", "-q", "-c", "feature"]);
+        std::fs::write(dir.join("c.txt"), "c\n").unwrap();
+        crate::commit_paths(&dir, &["c.txt".into()], "Feature work").unwrap();
+        let id = git(&["rev-parse", "HEAD"]).trim().to_string();
+        git(&["switch", "-q", "main"]);
+        assert!(cherry_pick(&dir, &id).unwrap().starts_with("Cherry-picked"));
+        assert_eq!(std::fs::read_to_string(dir.join("c.txt")).unwrap(), "c\n");
+        let again = cherry_pick(&dir, &id).unwrap_err().to_string();
+        assert!(again.starts_with("Nothing to cherry-pick"), "{again}");
+        assert!(crate::merge::merge_info(&dir).is_none(), "no cherry-pick left in progress");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Push, pull, branches, rollback and blame with the real `git`, between two clones of a

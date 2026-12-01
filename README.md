@@ -299,10 +299,19 @@ single portable `.exe`.
   **Commit Merge** (or **Continue Rebase**), or **Abort**.
 - **Rollback**: right-click a changed file. Modified files go back to the last commit; new files
   go to the Recycle Bin.
+- **Amend last commit** (a box under the commit message): the checked files go into the last
+  commit and / or its message changes. It warns when that commit is pushed already.
+- **Stash**: the box button in the Git tab puts every change away (new files too), with an
+  optional message. **Stashes** below the changes: Apply, Pop or Drop on hover; click one for its
+  files, and a file for its changes side by side. A stash that conflicts with newer commits marks
+  the files `C` for the merge window and is kept.
+- **Cherry-pick**: right-click a commit in **History** → Cherry-Pick copies it onto the current
+  branch (conflicts stop it like a merge: Continue or Abort); Copy Hash is there too.
 - **Annotate with Git Blame** (Search Everywhere → "blame"): who last changed each line and
   when, with the commit on hover.
-- Pull, push, branch switching, rollback and blame run your installed `git`: your credential
-  manager, SSH keys and hooks apply. Reading status and history and committing work without it.
+- Pull, push, branch switching, rollback, stash, cherry-pick and blame run your installed `git`:
+  your credential manager, SSH keys and hooks apply. Reading status and history and committing
+  work without it.
 - **Side-by-side diff** with changed words highlighted and horizontal scrolling.
 - **Partial commits**: tick the blocks to include in the next commit.
 - Change markers in the gutter, with a popup to view or roll back a change.

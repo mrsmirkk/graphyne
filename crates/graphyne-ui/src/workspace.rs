@@ -391,9 +391,18 @@ impl Workspace {
             }
             PanelEvent::ShowBranches => this.toggle_branches(window, cx),
             PanelEvent::GitOpDone => this.history.update(cx, |h, cx| h.refresh(cx)),
+            PanelEvent::OpenCompare { path, labels, left, right } => {
+                let (path, labels, left, right) = (path.clone(), labels.clone(), left.clone(), right.clone());
+                this.pane().update(cx, |p, cx| p.open_compare(path, labels, left, right, window, cx));
+            }
+            PanelEvent::CherryPick(id, summary) => {
+                let op = GitOp::CherryPick { id: id.clone(), summary: summary.clone() };
+                this.git.update(cx, |g, cx| g.run_op(op, cx));
+            }
         };
         subs.push(cx.subscribe_in(&find, window, move |this, _, ev, window, cx| panel_handler(this, ev, window, cx)));
         subs.push(cx.subscribe_in(&git, window, move |this, _, ev, window, cx| panel_handler(this, ev, window, cx)));
+        subs.push(cx.subscribe_in(&history, window, move |this, _, ev, window, cx| panel_handler(this, ev, window, cx)));
         // The title bar shows the branch's push / pull counts and the running Git command.
         subs.push(cx.observe(&git, |_, _, cx| cx.notify()));
         let pane_handler = |this: &mut Self, ev: &PaneEvent, window: &mut Window, cx: &mut Context<Self>| match ev {
@@ -3649,7 +3658,7 @@ impl Workspace {
                         crumbs.push(comp.as_os_str().to_string_lossy().to_string().into());
                     }
                 }
-                right.push(div().child("Diff with HEAD").into_any_element());
+                right.push(div().child(if d.is_compare() { "Comparison" } else { "Diff with HEAD" }).into_any_element());
             }
             Some(PaneItem::Hex(h)) => {
                 let h = h.read(cx);

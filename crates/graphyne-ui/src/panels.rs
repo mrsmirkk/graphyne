@@ -32,6 +32,10 @@ pub enum PanelEvent {
     Notify(String, bool),
     /// The branch name in the Git tab was clicked.
     ShowBranches,
+    /// Show two fixed texts side by side (a stashed file: before and in the stash).
+    OpenCompare { path: PathBuf, labels: (SharedString, SharedString), left: String, right: String },
+    /// History: cherry-pick this commit (id, summary) onto the current branch.
+    CherryPick(String, String),
     /// A [`GitOp`] finished (the branch list may have changed).
     GitOpDone,
 }
@@ -49,6 +53,11 @@ pub enum GitOp {
     /// Commit the merge / go on with the rebase once every conflict is resolved.
     ContinueMerge { kind: MergeKind, message: Option<String>, files: Vec<String>, push: bool },
     AbortMerge(MergeKind),
+    /// Put every local change away (with this message).
+    Stash(String),
+    ApplyStash { index: usize, pop: bool },
+    DropStash(usize),
+    CherryPick { id: String, summary: String },
 }
 
 impl GitOp {
@@ -64,12 +73,23 @@ impl GitOp {
             GitOp::ContinueMerge { kind: MergeKind::Merge, .. } => "Committing the merge…".into(),
             GitOp::ContinueMerge { kind, .. } => format!("Continuing the {}…", kind.noun().to_lowercase()),
             GitOp::AbortMerge(kind) => format!("Aborting the {}…", kind.noun().to_lowercase()),
+            GitOp::Stash(_) => "Stashing…".into(),
+            GitOp::ApplyStash { pop: false, .. } => "Applying the stash…".into(),
+            GitOp::ApplyStash { pop: true, .. } => "Popping the stash…".into(),
+            GitOp::DropStash(_) => "Dropping the stash…".into(),
+            GitOp::CherryPick { id, summary } => {
+                let short: String = summary.chars().take(40).collect();
+                format!("Cherry-picking {} {short}…", &id[..7.min(id.len())])
+            }
         }
     }
 
     /// Git rewrites files: the editors' unsaved text has to reach disk first.
     fn touches_files(&self) -> bool {
-        matches!(self, GitOp::Pull | GitOp::Switch { .. } | GitOp::Rollback(_) | GitOp::ContinueMerge { .. } | GitOp::AbortMerge(_))
+        matches!(
+            self,
+            GitOp::Pull | GitOp::Switch { .. } | GitOp::Rollback(_) | GitOp::ContinueMerge { .. } | GitOp::AbortMerge(_) | GitOp::Stash(_) | GitOp::ApplyStash { .. } | GitOp::CherryPick { .. }
+        )
     }
 
     fn needs_remote(&self) -> bool {
@@ -578,6 +598,19 @@ pub struct GitPanel {
     /// Blocks deselected in diff views: those files are committed partially.
     pub hunk_excluded: crate::diff_view::HunkSelection,
     _sub: Subscription,
+    /// Amend the last commit instead of making a new one.
+    amend: bool,
+    /// The last commit is on the remote already: amending it rewrites what others have.
+    amend_pushed: bool,
+    stashes: Vec<graphyne_git::cli::Stash>,
+    stashes_open: bool,
+    /// The stash whose files show, and its files.
+    stash_files: Option<(usize, Vec<(String, ChangeKind)>)>,
+    /// "Stash Changes…": the message field shows.
+    stash_form: Option<Entity<TextInput>>,
+    _stash_sub: Option<Subscription>,
+    /// "Drop the stash?" is asked for this one.
+    confirm_drop: Option<usize>,
 }
 
 impl EventEmitter<PanelEvent> for GitPanel {}
@@ -618,6 +651,14 @@ impl GitPanel {
             history: None,
             hunk_excluded: Default::default(),
             _sub: sub,
+            amend: false,
+            amend_pushed: false,
+            stashes: Vec::new(),
+            stashes_open: true,
+            stash_files: None,
+            stash_form: None,
+            _stash_sub: None,
+            confirm_drop: None,
         };
         panel.refresh(cx);
         panel
@@ -631,12 +672,18 @@ impl GitPanel {
                     let info = graphyne_git::discover(&root)?;
                     let changes = graphyne_git::status(&info.root).unwrap_or_default();
                     let merge = graphyne_git::merge::merge_info(&info.root);
-                    Some((info, changes, merge))
+                    let stashes = graphyne_git::cli::stash_list(&info.root).unwrap_or_default();
+                    Some((info, changes, merge, stashes))
                 })
                 .await;
             this.update(cx, |this, cx| {
                 match result {
-                    Some((info, changes, merge)) => {
+                    Some((info, changes, merge, stashes)) => {
+                        if stashes != this.stashes {
+                            this.stash_files = None;
+                            this.confirm_drop = None;
+                        }
+                        this.stashes = stashes;
                         let map = changes.iter().map(|c| (c.rel_path.clone(), c.kind)).collect();
                         if merge.is_some() {
                             this.merge_files.extend(changes.iter().filter(|c| c.kind == ChangeKind::Conflicted).map(|c| c.rel_path.clone()));
@@ -716,6 +763,10 @@ impl GitPanel {
                         GitOp::Rollback(files) => cli::rollback(&root, &files).map(|_| format!("Rolled back {}", plural(files.len(), "file"))),
                         GitOp::ContinueMerge { kind, message, files, .. } => cli::continue_merge(&root, kind, message.as_deref(), &files),
                         GitOp::AbortMerge(kind) => cli::abort_merge(&root, kind),
+                        GitOp::Stash(message) => cli::stash_push(&root, &message),
+                        GitOp::ApplyStash { index, pop } => cli::stash_apply(&root, index, pop),
+                        GitOp::DropStash(index) => cli::stash_drop(&root, index),
+                        GitOp::CherryPick { id, .. } => cli::cherry_pick(&root, &id),
                     }
                 })
                 .await;
@@ -723,8 +774,13 @@ impl GitPanel {
                 this.op = None;
                 match result {
                     Ok(msg) => {
-                        if op.needs_remote() || matches!(op, GitOp::ContinueMerge { .. } | GitOp::AbortMerge(_)) {
+                        if op.needs_remote() || matches!(op, GitOp::ContinueMerge { .. } | GitOp::AbortMerge(_) | GitOp::CherryPick { .. }) {
                             cx.emit(PanelEvent::Notify(msg.clone(), false));
+                        }
+                        if matches!(op, GitOp::Stash(_)) {
+                            this.stash_form = None;
+                            this._stash_sub = None;
+                            this.stashes_open = true;
                         }
                         this.status = Some((msg.into(), false));
                         if let GitOp::ContinueMerge { push, .. } = op {
@@ -765,6 +821,328 @@ impl GitPanel {
     pub fn set_status(&mut self, text: impl Into<SharedString>, error: bool, cx: &mut Context<Self>) {
         self.status = Some((text.into(), error));
         cx.notify();
+    }
+
+    /// The Amend box: the last commit's message comes into the field (when it is one line and
+    /// the field is empty), and whether that commit is pushed already.
+    fn toggle_amend(&mut self, cx: &mut Context<Self>) {
+        self.amend = !self.amend;
+        self.amend_pushed = false;
+        cx.notify();
+        let (true, Some(root)) = (self.amend, self.repo_root.clone()) else { return };
+        let empty = self.message.read(cx).text().trim().is_empty();
+        cx.spawn(async move |this, cx| {
+            let (message, pushed) = cx.background_spawn(async move { (graphyne_git::head_message(&root), graphyne_git::head_pushed(&root)) }).await;
+            this.update(cx, |this, cx| {
+                if !this.amend {
+                    return;
+                }
+                this.amend_pushed = pushed;
+                match message {
+                    Some(m) if empty && !m.contains('\n') => this.message.update(cx, |i, cx| i.set_text(&m, cx)),
+                    Some(_) if empty => this.status = Some(("An empty message keeps the last commit's message".into(), false)),
+                    _ => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Stash Changes…": ask for an optional message.
+    fn open_stash_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changes.is_empty() {
+            self.status = Some(("No local changes to stash".into(), true));
+            cx.notify();
+            return;
+        }
+        let input = cx.new(|cx| TextInput::new("Message (optional)", cx));
+        self._stash_sub = Some(cx.subscribe_in(&input, window, |this, input, ev: &TextInputEvent, _, cx| match ev {
+            TextInputEvent::Submit => {
+                let message = input.read(cx).text().to_string();
+                this.run_op(GitOp::Stash(message), cx);
+            }
+            TextInputEvent::Cancel => {
+                this.stash_form = None;
+                this._stash_sub = None;
+                cx.notify();
+            }
+            _ => {}
+        }));
+        window.focus(&input.focus_handle(cx));
+        self.stash_form = Some(input);
+        cx.notify();
+    }
+
+    /// Show / hide a stash's files.
+    fn toggle_stash_files(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.stash_files.as_ref().is_some_and(|(i, _)| *i == index) {
+            self.stash_files = None;
+            cx.notify();
+            return;
+        }
+        let Some(root) = self.repo_root.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let files = cx.background_spawn(async move { graphyne_git::cli::stash_files(&root, index) }).await;
+            this.update(cx, |this, cx| {
+                match files {
+                    Ok(files) => this.stash_files = Some((index, files)),
+                    Err(e) => this.status = Some((format!("{e:#}").into(), true)),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A stashed file side by side: before the stash, in the stash.
+    fn open_stash_diff(&mut self, index: usize, rel: String, cx: &mut Context<Self>) {
+        let Some(root) = self.repo_root.clone() else { return };
+        let name = self.stashes.iter().find(|s| s.index == index).map(|s| s.message.clone()).unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let r = root.clone();
+            let rel2 = rel.clone();
+            let (left, right) = cx.background_spawn(async move { graphyne_git::cli::stash_file_texts(&r, index, &rel2) }).await;
+            let labels: (SharedString, SharedString) = ("Before the stash".into(), format!("Stash: {name}").into());
+            this.update(cx, |_, cx| cx.emit(PanelEvent::OpenCompare { path: root.join(&rel), labels, left, right })).ok();
+        })
+        .detach();
+    }
+
+    fn render_stash_form(&self, input: Entity<TextInput>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .px(px(12.))
+                .rounded(px(6.))
+                .border_1()
+                .cursor_pointer()
+                .text_size(px(theme::UI_SMALL))
+                .when(primary, |d| d.bg(color(c::ACCENT)).border_color(color(c::ACCENT)).text_color(color(0xFFFFFF)).hover(|s| s.bg(color(0x5294F7))))
+                .when(!primary, |d| d.border_color(color(c::POPUP_BORDER)).text_color(color(c::TEXT)).hover(|s| s.bg(color(c::HOVER))))
+                .child(label)
+        };
+        let field = input.clone();
+        div()
+            .mx(px(8.))
+            .mb(px(6.))
+            .p(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .rounded(px(6.))
+            .bg(color(c::POPUP))
+            .border_1()
+            .border_color(color(c::POPUP_BORDER))
+            .text_size(px(theme::UI_SMALL))
+            .child(div().text_color(color(c::TEXT)).font_weight(gpui::FontWeight::MEDIUM).child(format!("Stash {}", plural(self.changes.len(), "change"))))
+            // One line each: wrapped text here narrows the lists' rows (a gpui layout quirk).
+            .child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(color(c::TEXT_MUTED)).child("Every change goes away, new files too;"))
+            .child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(color(c::TEXT_MUTED)).child("bring it back from Stashes below."))
+            .child(div().flex().items_center().h(px(28.)).px(px(8.)).rounded(px(5.)).bg(color(c::CANVAS)).border_1().border_color(color(c::BORDER)).child(input))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(button("stash-yes", "Stash", true).on_click(cx.listener(move |this, _, _, cx| {
+                        let message = field.read(cx).text().to_string();
+                        this.run_op(GitOp::Stash(message), cx);
+                    })))
+                    .child(button("stash-no", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.stash_form = None;
+                        this._stash_sub = None;
+                        cx.notify();
+                    }))),
+            )
+    }
+
+    /// Stashes: each with Apply / Pop / Drop on hover; a click shows its files.
+    fn render_stashes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let open = self.stashes_open;
+        let header = div()
+            .id("stashes-header")
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(26.))
+            .px(px(10.))
+            .cursor_pointer()
+            .text_size(px(theme::UI_SMALL))
+            .text_color(color(c::TEXT_MUTED))
+            .hover(|s| s.bg(color(c::HOVER)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.stashes_open = !this.stashes_open;
+                cx.notify();
+            }))
+            .child(icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 11., color(c::TEXT_DIM)))
+            .child("Stashes")
+            .child(div().text_color(color(c::TEXT_FAINT)).child(self.stashes.len().to_string()));
+        let mut list = div().flex().flex_col().w_full().px(px(4.));
+        if open {
+            for s in &self.stashes {
+                let index = s.index;
+                let group: SharedString = format!("stash-{index}").into();
+                let action = |id: (&'static str, usize), label: &'static str| {
+                    div()
+                        .id(id)
+                        .flex_none()
+                        .px(px(6.))
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(color(c::TEXT_MUTED))
+                        .hover(|s| s.bg(color(c::PRESSED)).text_color(color(c::TEXT)))
+                        .child(label)
+                };
+                let expanded = self.stash_files.as_ref().filter(|(i, _)| *i == index).map(|(_, f)| f.clone());
+                list = list.child(
+                    div()
+                        .id(("stash", index))
+                        .group(group.clone())
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .h(px(26.))
+                        .px(px(6.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color(c::HOVER)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_stash_files(index, cx)))
+                        .child(icon(Icon::Archive, 13., color(c::TEXT_MUTED)))
+                        .child(div().flex_1().min_w(px(0.)).whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(color(c::TEXT)).child(s.message.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(color(c::TEXT_FAINT))
+                                .group_hover(group.clone(), |s| s.invisible())
+                                .child(format!("{} · {}", s.branch, relative_time(s.time))),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .right(px(4.))
+                                .flex()
+                                .gap(px(2.))
+                                .bg(color(c::HOVER))
+                                .invisible()
+                                .group_hover(group, |s| s.visible())
+                                .child(action(("stash-apply", index), "Apply").tooltip(tooltip("Apply: the changes come back, the stash stays", None)).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.run_op(GitOp::ApplyStash { index, pop: false }, cx);
+                                })))
+                                .child(action(("stash-pop", index), "Pop").tooltip(tooltip("Pop: the changes come back, the stash goes", None)).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.run_op(GitOp::ApplyStash { index, pop: true }, cx);
+                                })))
+                                .child(action(("stash-drop", index), "Drop").on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.confirm_drop = Some(index);
+                                    cx.notify();
+                                }))),
+                        )
+                        .relative(),
+                );
+                if self.confirm_drop == Some(index) {
+                    list = list.child(
+                        div()
+                            .mx(px(4.))
+                            .my(px(4.))
+                            .p(px(8.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .rounded(px(6.))
+                            .bg(color_a(c::RED, 0.06))
+                            .border_1()
+                            .border_color(color_a(c::RED, 0.3))
+                            .text_size(px(theme::UI_SMALL))
+                            .child(div().text_color(color(c::TEXT)).child(format!("Drop \u{201c}{}\u{201d}? Its changes can't be brought back.", s.message)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .id("stash-drop-yes")
+                                            .px(px(10.))
+                                            .h(px(24.))
+                                            .flex()
+                                            .items_center()
+                                            .rounded(px(5.))
+                                            .cursor_pointer()
+                                            .bg(color(c::RED))
+                                            .text_color(color(0xFFFFFF))
+                                            .child("Drop")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.confirm_drop = None;
+                                                this.run_op(GitOp::DropStash(index), cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("stash-drop-no")
+                                            .px(px(10.))
+                                            .h(px(24.))
+                                            .flex()
+                                            .items_center()
+                                            .rounded(px(5.))
+                                            .cursor_pointer()
+                                            .border_1()
+                                            .border_color(color(c::BORDER))
+                                            .text_color(color(c::TEXT))
+                                            .hover(|s| s.bg(color(c::HOVER)))
+                                            .child("Cancel")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.confirm_drop = None;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    );
+                }
+                for (fx, (rel, kind)) in expanded.into_iter().flatten().enumerate() {
+                    let file = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+                    let dir = rel.strip_suffix(&file).unwrap_or("").trim_end_matches('/').to_string();
+                    let rel2 = rel.clone();
+                    list = list.child(
+                        div()
+                            .id(("stash-file", index * 10_000 + fx))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .h(px(24.))
+                            .pl(px(26.))
+                            .pr(px(6.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color(c::HOVER)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_stash_diff(index, rel2.clone(), cx)))
+                            .child(crate::file_icons::file_icon(std::path::Path::new(&file)))
+                            .child(div().text_color(kind_color(kind)).whitespace_nowrap().child(file))
+                            .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(color(c::TEXT_DIM)).text_size(px(theme::UI_SMALL)).child(dir))
+                            .child(div().text_size(px(11.)).text_color(kind_color(kind)).child(kind.letter()))
+                            .tooltip(tooltip(rel, None)),
+                    );
+                }
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(color(c::BORDER))
+            .child(header)
+            .child(div().id("stashes").max_h(px(220.)).w_full().overflow_y_scroll().child(list))
     }
 
     fn ask_rollback(&mut self, files: Vec<(String, ChangeKind)>, cx: &mut Context<Self>) {
@@ -870,7 +1248,9 @@ impl GitPanel {
             .border_color(color_a(c::RED, 0.3))
             .text_size(px(theme::UI_SMALL))
             .child(div().text_color(color(c::TEXT)).font_weight(gpui::FontWeight::MEDIUM).child(title))
-            .child(div().text_color(color(c::TEXT_MUTED)).child(detail))
+            // Short lines that don't wrap: wrapped text here narrows the lists' rows (a gpui
+            // layout quirk).
+            .children(detail.split_inclusive([':', ';']).map(|l| div().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(color(c::TEXT_MUTED)).child(l.trim().to_string())))
             .child(
                 div()
                     .flex()
@@ -971,6 +1351,7 @@ impl GitPanel {
             return;
         }
         let message = self.message.read(cx).text().to_string();
+        let amend = self.amend;
         let unchecked = self.unchecked.clone();
         let hunk_excluded = self.hunk_excluded.clone();
         // Auto-save contract: unsaved buffers reach disk before git looks at the tree.
@@ -1021,10 +1402,11 @@ impl GitPanel {
                     (full, partial)
                 })
                 .await;
-            if paths.is_empty() && partial.is_empty() {
+            // Amend may change only the message.
+            if paths.is_empty() && partial.is_empty() && (!amend || message.trim().is_empty()) {
                 this.update(cx, |this, cx| {
                     this.busy = false;
-                    this.status = Some(("Nothing to commit".into(), true));
+                    this.status = Some((if amend { "Nothing to amend: change the message or check files" } else { "Nothing to commit" }.into(), true));
                     this.refresh(cx);
                 })
                 .ok();
@@ -1070,13 +1452,15 @@ impl GitPanel {
                 .ok();
                 return;
             }
-            let result = cx.background_spawn(async move { graphyne_git::commit_selection(&repo_root, &paths, &partial, &message) }).await;
+            let result = cx.background_spawn(async move { graphyne_git::commit_selection(&repo_root, &paths, &partial, &message, amend) }).await;
             this.update(cx, |this, cx| {
                 this.busy = false;
                 this.blocked.clear();
                 match result {
                     Ok(id) => {
-                        this.status = Some((format!("Committed {id}").into(), false));
+                        this.status = Some((if amend { format!("Amended the last commit: {id}") } else { format!("Committed {id}") }.into(), false));
+                        this.amend = false;
+                        this.amend_pushed = false;
                         this.message.update(cx, |m, cx| m.set_text("", cx));
                         if push {
                             this.run_op(GitOp::Push, cx);
@@ -1119,7 +1503,7 @@ impl Render for GitPanel {
         }
         let root = self.repo_root.clone().unwrap_or_default();
         let checked_count = self.changes.iter().filter(|c| !self.unchecked.contains(&c.rel_path)).count();
-        let mut list = div().flex().flex_col().px(px(4.));
+        let mut list = div().flex().flex_col().w_full().px(px(4.));
         for (ix, ch) in self.changes.iter().enumerate() {
             let checked = !self.unchecked.contains(&ch.rel_path);
             let partial = checked && self.hunk_excluded.lock().unwrap_or_else(|e| e.into_inner()).get(&root.join(&ch.rel_path)).is_some_and(|s| !s.is_empty());
@@ -1132,6 +1516,7 @@ impl Render for GitPanel {
             list = list.child(
                 div()
                     .id(("change", ix))
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap(px(7.))
@@ -1263,10 +1648,18 @@ impl Render for GitPanel {
                                 .on_click(cx.listener(|this, _, _, cx| this.run_op(GitOp::Push, cx))),
                         )
                     })
+                    .child(
+                        small_icon_button("git-stash", Icon::Archive, color(c::TEXT_MUTED))
+                            .tooltip(tooltip("Stash Changes…", None))
+                            .on_click(cx.listener(|this, _, window, cx| this.open_stash_form(window, cx))),
+                    )
                     .child(small_icon_button("git-refresh", Icon::Refresh, color(c::TEXT_MUTED)).tooltip(tooltip("Refresh", None)).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),
             )
             .when_some(self.merge.clone(), |d, m| d.child(self.render_merge_banner(&m, cx)))
-            .child(div().id("changes").flex_1().min_h(px(0.)).overflow_y_scroll().child(list))
+            .when_some(self.stash_form.clone(), |d, input| d.child(self.render_stash_form(input, cx)))
+            .when_some(self.confirm_rollback.clone(), |d, files| d.child(self.render_rollback_confirm(&files, cx)))
+            .child(div().id("changes").flex_1().min_h(px(0.)).w_full().overflow_y_scroll().child(list))
+            .when(!self.stashes.is_empty(), |d| d.child(self.render_stashes(cx)))
             .when(!blocked.is_empty(), |d| {
                 d.child(
                     div()
@@ -1287,7 +1680,8 @@ impl Render for GitPanel {
                                 .child("Secrets Guard blocked this commit"),
                         )
                         .children(blocked.iter().take(6).map(|(file, f)| {
-                            div().text_color(color(c::TEXT_MUTED)).child(format!("{file}:{} — {} ({})", f.line + 1, f.kind, f.preview))
+                            let line = format!("{file}:{} — {} ({})", f.line + 1, f.kind, f.preview);
+                            div().id(SharedString::from(line.clone())).whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(color(c::TEXT_MUTED)).tooltip(tooltip(line.clone(), None)).child(line)
                         }))
                         .child(
                             div()
@@ -1301,7 +1695,6 @@ impl Render for GitPanel {
                         ),
                 )
             })
-            .when_some(self.confirm_rollback.clone(), |d, files| d.child(self.render_rollback_confirm(&files, cx)))
             .when_some(self.row_menu.and_then(|(ix, pos)| self.render_row_menu(ix, pos, cx)), |d, m| d.child(m))
             .child(
                 div()
@@ -1323,6 +1716,53 @@ impl Render for GitPanel {
                             .border_color(color(c::BORDER))
                             .child(self.message.clone()),
                     )
+                    .when(self.merge.is_none(), |d| {
+                        let amend = self.amend;
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(theme::UI_SMALL))
+                                .child(
+                                    div()
+                                        .id("git-amend")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .cursor_pointer()
+                                        .text_color(color(if amend { c::TEXT } else { c::TEXT_MUTED }))
+                                        .tooltip(tooltip("Replace the last commit: add the checked files to it and / or change its message", None))
+                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_amend(cx)))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .size(px(14.))
+                                                .rounded(px(3.))
+                                                .border_1()
+                                                .border_color(if amend { color(c::ACCENT) } else { color(c::TEXT_FAINT) })
+                                                .when(amend, |d| d.bg(color(c::ACCENT)).child(icon(Icon::Check, 10., color(0xFFFFFF)))),
+                                        )
+                                        .child("Amend last commit"),
+                                )
+                                .when(amend && self.amend_pushed, |d| {
+                                    d.child(
+                                        div()
+                                            .id("git-amend-pushed")
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .text_color(color(c::ORANGE))
+                                            .tooltip(tooltip("It is on the remote already: after amending, a plain push is rejected (git push --force-with-lease rewrites it there)", None))
+                                            .child("already pushed"),
+                                    )
+                                }),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -1347,6 +1787,7 @@ impl Render for GitPanel {
                                     .child(match self.merge.as_ref().map(|m| m.kind) {
                                         Some(MergeKind::Merge) => "Commit Merge".to_string(),
                                         Some(kind) => format!("Continue {}", kind.noun()),
+                                        None if self.amend => "Amend".to_string(),
                                         None => format!("Commit {checked_count}"),
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| this.commit(false, false, cx))),
@@ -1396,6 +1837,8 @@ pub struct HistoryPanel {
     commits: Rc<Vec<CommitInfo>>,
     graph: Rc<Vec<GraphRow>>,
     loaded: bool,
+    /// Right-click menu of a commit: its index and where.
+    menu: Option<(usize, Point<Pixels>)>,
 }
 
 impl EventEmitter<PanelEvent> for HistoryPanel {}
@@ -1408,7 +1851,7 @@ const HISTORY_ROW_H: f32 = 44.;
 
 impl HistoryPanel {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let mut p = Self { root, commits: Rc::default(), graph: Rc::default(), loaded: false };
+        let mut p = Self { root, commits: Rc::default(), graph: Rc::default(), loaded: false, menu: None };
         p.refresh(cx);
         p
     }
@@ -1432,6 +1875,58 @@ impl HistoryPanel {
             .ok();
         })
         .detach();
+    }
+}
+
+impl HistoryPanel {
+    /// A commit's menu: cherry-pick it, copy its hash.
+    fn render_menu(&self, ix: usize, position: Point<Pixels>, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let cm = self.commits.get(ix)?.clone();
+        let item = |id: &'static str, label: String, ic: Icon| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(c::HOVER)))
+                .child(icon(ic, 14., color(c::TEXT_MUTED)))
+                .child(div().flex_1().text_color(color(c::TEXT)).child(label))
+        };
+        let (id, summary) = (cm.id.clone(), cm.summary.clone());
+        let hash = cm.id.clone();
+        let menu = div()
+            .id("history-menu")
+            .occlude()
+            .w(px(260.))
+            .p(px(5.))
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(color(c::POPUP))
+            .border_1()
+            .border_color(color(c::POPUP_BORDER))
+            .shadow_lg()
+            .font_family(theme::fonts().ui)
+            .text_size(px(theme::UI_TEXT))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .child(item("history-cherry-pick", "Cherry-Pick".into(), Icon::Commit).tooltip(tooltip("Copy this commit's changes onto the current branch as a new commit", None)).on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                cx.emit(PanelEvent::CherryPick(id.clone(), summary.clone()));
+                cx.notify();
+            })))
+            .child(item("history-copy-hash", format!("Copy Hash ({})", cm.short_id), Icon::Copy).on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(hash.clone()));
+                cx.notify();
+            })));
+        Some(deferred(anchored().position(position).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2))
     }
 }
 
@@ -1489,7 +1984,7 @@ impl Render for HistoryPanel {
             .size_full()
             .pt(px(4.))
             .child(
-                uniform_list("history", count, cx.processor(move |_, range: std::ops::Range<usize>, _, _| {
+                uniform_list("history", count, cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
                     range
                         .map(|ix| {
                             let cm = &commits[ix];
@@ -1510,6 +2005,10 @@ impl Render for HistoryPanel {
                                 .px(px(8.))
                                 .rounded(px(5.))
                                 .hover(|s| s.bg(color(c::HOVER)))
+                                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    this.menu = Some((ix, ev.position));
+                                    cx.notify();
+                                }))
                                 .child(
                                     div()
                                         .relative()
@@ -1574,6 +2073,7 @@ impl Render for HistoryPanel {
                 .px(px(4.))
                 .size_full(),
             )
+            .when_some(self.menu.and_then(|(ix, pos)| self.render_menu(ix, pos, cx)), |d, m| d.child(m))
             .into_any_element()
     }
 }

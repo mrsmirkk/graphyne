@@ -596,12 +596,42 @@ pub fn word_diff(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>)
 
 /// Stage exactly `rel_paths` (adds / removals) and create a commit on HEAD.
 pub fn commit_paths(root: &Path, rel_paths: &[String], message: &str) -> Result<String> {
-    commit_selection(root, rel_paths, &[], message)
+    commit_selection(root, rel_paths, &[], message, false)
+}
+
+/// The last commit's whole message (for Amend), if there is a commit.
+pub fn head_message(root: &Path) -> Option<String> {
+    let repo = Repository::open(root).ok()?;
+    let head = repo.head().ok()?.peel_to_commit().ok()?;
+    head.message().map(|m| m.trim_end().to_string())
+}
+
+/// Whether the last commit is on its branch's upstream already (amending it rewrites what
+/// others may have).
+pub fn head_pushed(root: &Path) -> bool {
+    let Ok(repo) = Repository::open(root) else { return false };
+    let Some(head) = repo.head().ok().and_then(|h| h.target()) else { return false };
+    let upstream = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_string))
+        .and_then(|b| repo.find_branch(&b, git2::BranchType::Local).ok())
+        .and_then(|b| b.upstream().ok())
+        .and_then(|u| u.get().target());
+    match upstream {
+        Some(up) => up == head || repo.graph_descendant_of(up, head).unwrap_or(false),
+        None => false,
+    }
 }
 
 /// Commit whole files (`rel_paths`) plus files of which only some changed blocks are
 /// selected (`partial`: path and the exact content to stage, see [`apply_selected_hunks`]).
-pub fn commit_selection(root: &Path, rel_paths: &[String], partial: &[(String, Vec<u8>)], message: &str) -> Result<String> {
+/// `amend`: replace the last commit instead (its files plus these, with `message`, or its
+/// own message when that is empty).
+pub fn commit_selection(root: &Path, rel_paths: &[String], partial: &[(String, Vec<u8>)], message: &str, amend: bool) -> Result<String> {
+    if amend {
+        return amend_head(root, rel_paths, partial, message);
+    }
     if message.trim().is_empty() {
         return Err(anyhow!("Commit message is empty"));
     }
@@ -613,6 +643,16 @@ pub fn commit_selection(root: &Path, rel_paths: &[String], partial: &[(String, V
     let sig = repo
         .signature()
         .context("No git identity configured (set user.name and user.email)")?;
+    let tree_id = stage(&repo, root, rel_paths, partial)?;
+    let tree = repo.find_tree(tree_id)?;
+    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    let parents: Vec<&git2::Commit> = parent.iter().collect();
+    let oid = repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parents)?;
+    Ok(oid.to_string()[..7].to_string())
+}
+
+/// Stage `rel_paths` / `partial` into the index (as a commit would) and write it.
+fn stage(repo: &Repository, root: &Path, rel_paths: &[String], partial: &[(String, Vec<u8>)]) -> Result<git2::Oid> {
     let mut index = repo.index()?;
     for rel in rel_paths {
         if root.join(rel).exists() {
@@ -622,6 +662,7 @@ pub fn commit_selection(root: &Path, rel_paths: &[String], partial: &[(String, V
         }
     }
     for (rel, data) in partial {
+        // A new file partly committed has no index entry yet.
         let entry = index.get_path(Path::new(rel), 0).unwrap_or_else(|| git2::IndexEntry {
             ctime: git2::IndexTime::new(0, 0),
             mtime: git2::IndexTime::new(0, 0),
@@ -639,11 +680,19 @@ pub fn commit_selection(root: &Path, rel_paths: &[String], partial: &[(String, V
         index.add_frombuffer(&entry, data).with_context(|| format!("staging selected changes of {rel}"))?;
     }
     index.write()?;
-    let tree_id = index.write_tree()?;
+    Ok(index.write_tree()?)
+}
+
+/// Amend: the last commit with these files too (none: only the message changes), its author
+/// and date kept, the committer now.
+fn amend_head(root: &Path, rel_paths: &[String], partial: &[(String, Vec<u8>)], message: &str) -> Result<String> {
+    let repo = Repository::open(root)?;
+    let sig = repo.signature().context("No git identity configured (set user.name and user.email)")?;
+    let head = repo.head().ok().and_then(|h| h.peel_to_commit().ok()).ok_or_else(|| anyhow!("There is no commit to amend yet"))?;
+    let tree_id = stage(&repo, root, rel_paths, partial)?;
     let tree = repo.find_tree(tree_id)?;
-    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-    let parents: Vec<&git2::Commit> = parent.iter().collect();
-    let oid = repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parents)?;
+    let message = if message.trim().is_empty() { head.message().unwrap_or("").to_string() } else { message.to_string() };
+    let oid = head.amend(Some("HEAD"), None, Some(&sig), None, Some(&message), Some(&tree))?;
     Ok(oid.to_string()[..7].to_string())
 }
 

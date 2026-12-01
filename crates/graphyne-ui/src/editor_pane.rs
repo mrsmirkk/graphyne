@@ -283,7 +283,7 @@ impl EditorPane {
     /// Open (or re-activate and refresh) the side-by-side diff of `path` against HEAD.
     pub fn open_diff(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let key = dunce_like(&path);
-        let existing = self.items.iter().position(|i| matches!(i, PaneItem::Diff(d) if dunce_like(&d.read(cx).path) == key));
+        let existing = self.items.iter().position(|i| matches!(i, PaneItem::Diff(d) if !d.read(cx).is_compare() && dunce_like(&d.read(cx).path) == key));
         match existing {
             Some(ix) => {
                 self.active = ix;
@@ -298,6 +298,21 @@ impl EditorPane {
                 self.active = at;
             }
         }
+        self.focus_active(window, cx);
+        cx.emit(PaneEvent::Changed);
+        cx.notify();
+    }
+
+    /// Two fixed texts of `path` side by side in a tab of their own (a stashed file).
+    pub fn open_compare(&mut self, path: PathBuf, labels: (SharedString, SharedString), left: String, right: String, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| DiffView::compare(path, labels, left, right, cx));
+        self.subs.push(cx.subscribe(&view, |_, _, ev, cx| match ev {
+            DiffEvent::OpenFile(p) => cx.emit(PaneEvent::OpenLocation(p.clone(), 0, 0)),
+            DiffEvent::SelectionChanged => cx.emit(PaneEvent::Changed),
+        }));
+        let at = (self.active + 1).min(self.items.len());
+        self.items.insert(at, PaneItem::Diff(view));
+        self.active = at;
         self.focus_active(window, cx);
         cx.emit(PaneEvent::Changed);
         cx.notify();
@@ -596,6 +611,8 @@ impl EditorPane {
                     TabState { kind: TabKind::File, path: e.path.clone(), cursor, anchor, scroll_line, scroll_x, folds: e.folded_rows(), wrap: e.wrap_override, ..Default::default() }
                 }
                 PaneItem::Hex(h) => TabState { kind: TabKind::File, path: Some(h.read(cx).path.clone()), ..Default::default() },
+                // A stashed file's comparison comes back as the file itself.
+                PaneItem::Diff(d) if d.read(cx).is_compare() => TabState { kind: TabKind::File, path: Some(d.read(cx).path.clone()), ..Default::default() },
                 PaneItem::Diff(d) => TabState { kind: TabKind::Diff, path: Some(d.read(cx).path.clone()), ..Default::default() },
                 PaneItem::Plugins(_) => TabState { kind: TabKind::Plugins, ..Default::default() },
                 PaneItem::Settings(_) => TabState { kind: TabKind::Settings, ..Default::default() },
