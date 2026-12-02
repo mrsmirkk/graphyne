@@ -12,6 +12,7 @@ use crate::components::{header_tab, icon, icon_button, island, island_header, li
 use crate::database::{ConnectionForm, DatabasePanel, DbPanelEvent, DbStore, Engine, FormEvent};
 use crate::editor_pane::{EditorPane, PaneEvent, PaneItem};
 use crate::file_tree::{FileTree, FileTreeEvent};
+use crate::branch_compare::{BranchCompareView, CompareEvent};
 use crate::git_branches::{BranchesEvent, BranchesPopup};
 use crate::history_view::{HistoryEvent, HistoryView};
 use crate::merge_view::{MergeEvent, MergeView};
@@ -20,6 +21,7 @@ use graphyne_core::run_config::{RunConfig, RunConfigs, RunSettings};
 use crate::panels::{FileReplace, FindPanel, GitOp, GitPanel, HistoryPanel, PanelEvent};
 use crate::search_everywhere::{IdeAction, SearchEverywhere as SearchView, SearchEvent, SearchItem};
 use crate::terminal_view::{DetachedTerminal, TerminalPanel, TerminalPanelEvent};
+use crate::problems_panel::{ProblemsEvent, ProblemsPanel};
 use crate::test_runner::{TestRequest, TestRunner, TestRunnerEvent};
 use graphyne_core::testing::{Framework, TestItem};
 use crate::theme::{self, c, color, color_a};
@@ -74,6 +76,8 @@ enum BottomView {
     Terminal,
     Debug,
     Tests,
+    /// Problems and TODO of the project.
+    Problems,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -151,6 +155,7 @@ pub struct Workspace {
     debugger: Entity<crate::debugger::Debugger>,
     debug_panel: Entity<crate::debug_panel::DebugPanel>,
     test_runner: Entity<TestRunner>,
+    problems: Entity<ProblemsPanel>,
     bottom_view: BottomView,
     detached: Option<WindowHandle<DetachedTerminal>>,
     search: Option<(Entity<SearchView>, Subscription)>,
@@ -161,6 +166,8 @@ pub struct Workspace {
     /// Versions of the project's files (Local History); `None` without a state folder.
     local_history: Option<std::sync::Arc<graphyne_core::local_history::LocalHistory>>,
     history_view: Option<(Entity<HistoryView>, Subscription)>,
+    /// Compare with Current (a branch against the current one).
+    compare_view: Option<(Entity<BranchCompareView>, Subscription)>,
     /// Run configurations (.graphyne/run.json) and the one picked next to ▷ (None: the file
     /// in the editor).
     run_configs: RunConfigs,
@@ -264,6 +271,7 @@ impl Workspace {
         let debugger = cx.new(|_| crate::debugger::Debugger::new(root.clone()));
         let debug_panel = cx.new(|cx| crate::debug_panel::DebugPanel::new(debugger.clone(), cx));
         let test_runner = cx.new(|_| TestRunner::new(root.clone()));
+        let problems = cx.new(|cx| ProblemsPanel::new(root.clone(), lsp_store.clone(), vec![pane.downgrade(), pane2.downgrade()], cx));
         test_runner.update(cx, |r, cx| r.set_debugger(debugger.clone(), cx));
         for p in [&pane, &pane2] {
             p.update(cx, |p, _| {
@@ -407,10 +415,12 @@ impl Workspace {
         subs.push(cx.observe(&git, |_, _, cx| cx.notify()));
         let pane_handler = |this: &mut Self, ev: &PaneEvent, window: &mut Window, cx: &mut Context<Self>| match ev {
             PaneEvent::Saved => {
+                this.problems.update(cx, |p, cx| p.rescan(cx));
                 this.git.update(cx, |g, cx| g.refresh(cx));
                 cx.notify();
             }
             PaneEvent::Changed => {
+                this.problems.update(cx, |_, cx| cx.notify());
                 this.attach_previews(cx);
                 this.split_changed(window, cx);
                 this.note_recent(cx);
@@ -465,6 +475,17 @@ impl Workspace {
             }
             TerminalPanelEvent::ShowTests => {
                 this.bottom_view = BottomView::Tests;
+                cx.notify();
+            }
+            TerminalPanelEvent::ShowProblems(mode) => {
+                let mode = *mode;
+                this.show_problems(mode, cx);
+            }
+        }));
+        subs.push(cx.subscribe_in(&problems, window, |this, _, ev, window, cx| match ev {
+            ProblemsEvent::OpenAt(path, line, col) => this.open_file(path.clone(), Some((*line, *col)), window, cx),
+            ProblemsEvent::ShowTerminal => {
+                this.bottom_view = BottomView::Terminal;
                 cx.notify();
             }
         }));
@@ -549,6 +570,7 @@ impl Workspace {
             debugger,
             debug_panel,
             test_runner,
+            problems,
             bottom_view: BottomView::Terminal,
             detached: None,
             search: None,
@@ -556,6 +578,7 @@ impl Workspace {
             merge_view: None,
             local_history,
             history_view: None,
+            compare_view: None,
             run_configs,
             run_choice: None,
             run_form: None,
@@ -617,10 +640,11 @@ impl Workspace {
         ws.start_watcher(cx);
         ws.check_requirements(cx);
         ws.terminal.update(cx, |t, cx| t.ensure_terminal(cx));
-        let (dbg, tests) = (ws.debugger.clone(), ws.test_runner.clone());
-        ws.terminal.update(cx, |t, _| {
+        let (dbg, tests, problems) = (ws.debugger.clone(), ws.test_runner.clone(), ws.problems.clone());
+        ws.terminal.update(cx, |t, cx| {
             t.debugger = Some(dbg);
             t.tests = Some(tests);
+            t.set_problems(problems, cx);
         });
         window.focus(&ws.focus_handle);
         ws
@@ -2314,9 +2338,32 @@ impl Workspace {
                     this.toggle_branches(window, cx);
                 }
             }
+            BranchesEvent::Compare(other) => {
+                let other = other.clone();
+                if this.branches.is_some() {
+                    this.toggle_branches(window, cx);
+                }
+                this.open_compare(other, window, cx);
+            }
         });
         window.focus(&popup.focus_handle(cx));
         self.branches = Some((popup, sub));
+        cx.notify();
+    }
+
+    /// Compare with Current: `other` against the current branch, in a window.
+    fn open_compare(&mut self, other: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(info) = self.git.read(cx).info.clone() else { return };
+        let view = cx.new(|cx| BranchCompareView::new(info.root.clone(), info.branch.clone(), other, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, ev, window, cx| match ev {
+            CompareEvent::Close => {
+                this.compare_view = None;
+                this.pane().read(cx).focus_active(window, cx);
+                cx.notify();
+            }
+        });
+        window.focus(&view.focus_handle(cx));
+        self.compare_view = Some((view, sub));
         cx.notify();
     }
 
@@ -2570,6 +2617,25 @@ impl Workspace {
         })
         .detach();
     }
+    /// Problems / TODO of the project in the bottom panel.
+    fn show_problems(&mut self, mode: crate::problems_panel::Mode, cx: &mut Context<Self>) {
+        self.problems.update(cx, |p, cx| {
+            p.mode = mode;
+            cx.notify();
+        });
+        self.bottom = true;
+        self.bottom_view = BottomView::Problems;
+        cx.notify();
+    }
+
+    fn show_problems_action(&mut self, _: &ShowProblems, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_problems(crate::problems_panel::Mode::Problems, cx);
+    }
+
+    fn show_todo_action(&mut self, _: &ShowTodo, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_problems(crate::problems_panel::Mode::Todo, cx);
+    }
+
     /// Ctrl+Shift+V / the eye button of a `.md` tab: its preview in the other half (the editor
     /// keeps the focus); shown again when it is open already.
     fn open_markdown_preview(&mut self, _: &OpenMarkdownPreview, window: &mut Window, cx: &mut Context<Self>) {
@@ -4282,7 +4348,8 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let debug_view = self.bottom_view == BottomView::Debug && self.debugger.read(cx).session.is_some();
         let tests_view = self.bottom_view == BottomView::Tests && self.test_runner.read(cx).run.is_some();
-        let show_bottom = self.bottom && (self.detached.is_none() || debug_view || tests_view);
+        let problems_view = self.bottom_view == BottomView::Problems;
+        let show_bottom = self.bottom && (self.detached.is_none() || debug_view || tests_view || problems_view);
         let title_bar = self.render_title_bar(window, cx);
         let left = self.left.then(|| self.render_left(window, cx));
         let right = self.right.then(|| self.render_right(cx));
@@ -4317,6 +4384,8 @@ impl Render for Workspace {
                     self.debug_panel.clone().into_any_element()
                 } else if tests_view {
                     self.test_runner.clone().into_any_element()
+                } else if problems_view {
+                    self.problems.clone().into_any_element()
                 } else {
                     self.terminal.clone().into_any_element()
                 };
@@ -4398,6 +4467,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::run_tests_at_caret))
             .on_action(cx.listener(Self::debug_tests_at_caret))
             .on_action(cx.listener(Self::open_markdown_preview))
+            .on_action(cx.listener(Self::show_problems_action))
+            .on_action(cx.listener(Self::show_todo_action))
             .on_action(cx.listener(Self::debug_resume))
             .on_action(cx.listener(Self::debug_step_over))
             .on_action(cx.listener(Self::debug_step_into))
@@ -4414,6 +4485,18 @@ impl Render for Workspace {
             .children(search_overlay)
             .when_some(self.run_form.as_ref().map(|(f, _)| f.clone()), |d, form| {
                 d.child(div().id("run-form-scrim").absolute().inset_0().occlude().flex().items_center().justify_center().bg(gpui::hsla(0., 0., 0., 0.45)).child(form))
+            })
+            .when_some(self.compare_view.as_ref().map(|(v, _)| v.clone()), |d, view| {
+                d.child(
+                    div()
+                        .id("compare-scrim")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .p(px(28.))
+                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .child(div().size_full().rounded(px(10.)).overflow_hidden().bg(color(c::ISLAND)).border_1().border_color(color(c::POPUP_BORDER)).shadow_lg().child(view)),
+                )
             })
             .when_some(self.history_view.as_ref().map(|(v, _)| v.clone()), |d, view| {
                 d.child(

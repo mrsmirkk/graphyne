@@ -13,6 +13,8 @@ use graphyne_git::BranchInfo;
 
 pub enum BranchesEvent {
     Dismiss,
+    /// Compare this branch with the current one.
+    Compare(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -288,6 +290,7 @@ impl BranchesPopup {
                 let row = row.clone();
                 let deletable = !b.remote && !b.current;
                 let name = b.name.clone();
+                let compare_name = b.name.clone();
                 line(SharedString::from(format!("branch-{ix}")))
                     .child(if b.current { icon(Icon::Check, 14., color(c::ACCENT)) } else { icon(Icon::Branch, 14., color(c::TEXT_FAINT)) })
                     .child(
@@ -302,6 +305,24 @@ impl BranchesPopup {
                             .child(b.name.clone()),
                     )
                     .child(counts(b.ahead, b.behind))
+                    .when(!b.current, |d| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("branch-compare-{ix}")))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(20.))
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(color(c::HOVER)))
+                                .child(icon(Icon::Compare, 12., color(c::TEXT_FAINT)))
+                                .tooltip(tooltip("Compare with Current", None))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(BranchesEvent::Compare(compare_name.clone()));
+                                })),
+                        )
+                    })
                     .when(deletable, |d| {
                         d.child(
                             div()

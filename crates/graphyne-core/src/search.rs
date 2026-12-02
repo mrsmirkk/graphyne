@@ -91,7 +91,7 @@ pub fn search_project(root: &Path, query: &Query, limit: usize, cancel: &AtomicB
 }
 
 /// A text file's bytes (not too big, not binary).
-fn read_text_file(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn read_text_file(path: &Path) -> Option<Vec<u8>> {
     let meta = std::fs::metadata(path).ok()?;
     if meta.len() > MAX_FILE_BYTES {
         return None;

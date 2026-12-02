@@ -52,6 +52,8 @@ pub static COMMANDS: &[Command] = &[
     cmd!("toggle_left_panel", "Toggle Left Panel", "Panels", "Workspace", ["mod-1"], actions::ToggleLeftDock),
     cmd!("toggle_right_panel", "Toggle Right Panel", "Panels", "Workspace", ["mod-alt-b"], actions::ToggleRightDock),
     cmd!("toggle_terminal", "Toggle Terminal", "Panels", "Workspace", ["mod-j"], actions::ToggleBottomDock),
+    cmd!("show_problems", "Problems (the whole project)", "Panels", "Workspace", ["alt-6"], actions::ShowProblems),
+    cmd!("show_todo", "TODO (the whole project)", "Panels", "Workspace", [], actions::ShowTodo),
     cmd!("focus_terminal", "Focus Terminal", "Panels", "Workspace", ["alt-f12"], actions::FocusTerminal),
     cmd!("focus_editor", "Focus Editor", "Panels", "Workspace", [], actions::FocusEditor),
     cmd!("new_terminal", "New Terminal", "Panels", "Workspace", ["mod-shift-t"], actions::NewTerminal),

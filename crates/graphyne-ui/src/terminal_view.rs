@@ -541,6 +541,7 @@ pub enum TerminalPanelEvent {
     ToggleDetach,
     ShowDebug,
     ShowTests,
+    ShowProblems(crate::problems_panel::Mode),
 }
 
 struct TermTab {
@@ -559,6 +560,8 @@ pub struct TerminalPanel {
     counter: usize,
     pub debugger: Option<Entity<crate::debugger::Debugger>>,
     pub tests: Option<Entity<crate::test_runner::TestRunner>>,
+    problems: Option<Entity<crate::problems_panel::ProblemsPanel>>,
+    _problems_sub: Option<Subscription>,
 }
 
 impl EventEmitter<TerminalPanelEvent> for TerminalPanel {}
@@ -571,7 +574,13 @@ impl Focusable for TerminalPanel {
 
 impl TerminalPanel {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self { focus_handle: cx.focus_handle(), tabs: Vec::new(), active: 0, root, detached: false, counter: 0, debugger: None, tests: None }
+        Self { focus_handle: cx.focus_handle(), tabs: Vec::new(), active: 0, root, detached: false, counter: 0, debugger: None, tests: None, problems: None, _problems_sub: None }
+    }
+
+    /// The Problems / TODO panel, whose numbers its tabs show.
+    pub fn set_problems(&mut self, problems: Entity<crate::problems_panel::ProblemsPanel>, cx: &mut Context<Self>) {
+        self._problems_sub = Some(cx.observe(&problems, |_, _, cx| cx.notify()));
+        self.problems = Some(problems);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -743,6 +752,29 @@ impl Render for TerminalPanel {
                     .child(icon(Icon::Bug, 13., color(c::GREEN)))
                     .child(format!("Debug: {t}")),
             );
+        }
+        if let Some((problems, todos)) = self.problems.as_ref().map(|p| p.read(cx).counts(cx)) {
+            use crate::problems_panel::Mode;
+            for (id, ic, label, mode) in [("term-problems-tab", Icon::Warning, format!("Problems {problems}"), Mode::Problems), ("term-todo-tab", Icon::Check, format!("TODO {todos}"), Mode::Todo)] {
+                header = header.child(
+                    div()
+                        .id(id)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(26.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(theme::UI_TEXT))
+                        .text_color(color(c::TEXT_MUTED))
+                        .hover(|s| s.bg(color(c::HOVER)))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalPanelEvent::ShowProblems(mode))))
+                        .child(icon(ic, 13., color(c::TEXT_MUTED)))
+                        .child(label),
+                );
+            }
         }
         let tests_title = self.tests.as_ref().and_then(|t| t.read(cx).run.as_ref().map(|r| r.title.clone()));
         if let Some(t) = tests_title {

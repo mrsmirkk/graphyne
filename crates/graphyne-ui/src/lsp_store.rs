@@ -47,7 +47,8 @@ pub enum ServerStatus {
 pub struct LspStore {
     root: PathBuf,
     slots: HashMap<LanguageId, Slot>,
-    diagnostics: HashMap<String, Arc<Vec<Diag>>>,
+    /// By path key: the file as the server named it, its diagnostics.
+    diagnostics: HashMap<String, (PathBuf, Arc<Vec<Diag>>)>,
     progress: HashMap<(String, String), String>,
     _pumps: Vec<Task<()>>,
 }
@@ -190,7 +191,7 @@ impl LspStore {
     fn handle(&mut self, client: Arc<LspClient>, event: ServerEvent, cx: &mut Context<Self>) {
         match event {
             ServerEvent::Diagnostics { path, diagnostics, .. } => {
-                self.diagnostics.insert(graphyne_lsp::convert::path_key(&path), Arc::new(diagnostics));
+                self.diagnostics.insert(graphyne_lsp::convert::path_key(&path), (path, Arc::new(diagnostics)));
                 cx.notify();
             }
             ServerEvent::Progress { token, kind, title, message, percentage } => {
@@ -244,7 +245,12 @@ impl LspStore {
     }
 
     pub fn diagnostics_for(&self, path: &Path) -> Option<Arc<Vec<Diag>>> {
-        self.diagnostics.get(&graphyne_lsp::convert::path_key(path)).cloned()
+        self.diagnostics.get(&graphyne_lsp::convert::path_key(path)).map(|(_, d)| d.clone())
+    }
+
+    /// Every file's diagnostics the servers sent (the Problems panel).
+    pub fn all_diagnostics(&self) -> Vec<(PathBuf, Arc<Vec<Diag>>)> {
+        self.diagnostics.values().filter(|(_, d)| !d.is_empty()).cloned().collect()
     }
 
     pub fn status_for(&self, lang: LanguageId) -> ServerStatus {

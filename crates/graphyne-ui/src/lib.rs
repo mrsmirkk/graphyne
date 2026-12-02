@@ -3,6 +3,7 @@
 mod actions;
 mod app_settings;
 mod assets;
+mod branch_compare;
 mod components;
 mod database;
 mod debug_panel;
@@ -24,6 +25,7 @@ mod merge_view;
 mod panels;
 mod plugin_install;
 mod plugins_page;
+mod problems_panel;
 mod run_config_form;
 mod search_everywhere;
 mod settings_page;

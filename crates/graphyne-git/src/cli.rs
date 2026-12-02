@@ -385,6 +385,70 @@ pub fn stash_file_texts(root: &Path, index: usize, rel: &str) -> (String, String
     (before, after)
 }
 
+/// A commit in a branch comparison.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogEntry {
+    pub id: String,
+    pub short_id: String,
+    pub summary: String,
+    pub author: String,
+    /// Unix seconds.
+    pub time: i64,
+}
+
+/// What differs between the current branch and another one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Comparison {
+    /// Commits the other branch has and the current one doesn't (newest first).
+    pub only_other: Vec<LogEntry>,
+    /// Commits the current branch has and the other one doesn't.
+    pub only_current: Vec<LogEntry>,
+    /// Files whose content differs between the two (as the other branch has them: `Added`
+    /// there, `Deleted` there…).
+    pub files: Vec<(String, ChangeKind)>,
+}
+
+/// Compare the current branch (HEAD) with `other` ("feature", "origin/main").
+pub fn compare_with(root: &Path, other: &str) -> Result<Comparison> {
+    let log = |range: String| -> Result<Vec<LogEntry>> {
+        let out = run(root, &["log", "--max-count=1000", "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct", &range, "--"], None)?;
+        Ok(out
+            .lines()
+            .filter_map(|l| {
+                let mut p = l.split('\u{1f}');
+                Some(LogEntry {
+                    id: p.next()?.to_string(),
+                    short_id: p.next()?.to_string(),
+                    summary: p.next()?.to_string(),
+                    author: p.next()?.to_string(),
+                    time: p.next()?.trim().parse().unwrap_or(0),
+                })
+            })
+            .collect())
+    };
+    let only_other = log(format!("HEAD..{other}"))?;
+    let only_current = log(format!("{other}..HEAD"))?;
+    let out = run(root, &["diff", "--name-status", "--no-renames", "HEAD", other, "--"], None)?;
+    let files = out
+        .lines()
+        .filter_map(|l| {
+            let (status, path) = l.split_once('\t')?;
+            let kind = match status.chars().next()? {
+                'A' => ChangeKind::Added,
+                'D' => ChangeKind::Deleted,
+                _ => ChangeKind::Modified,
+            };
+            Some((path.to_string(), kind))
+        })
+        .collect();
+    Ok(Comparison { only_other, only_current, files })
+}
+
+/// A file as a revision has it ("HEAD", "feature"); `None` when it isn't there.
+pub fn file_at(root: &Path, rev: &str, rel: &str) -> Option<String> {
+    run(root, &["show", &format!("{rev}:{rel}")], None).ok()
+}
+
 /// One commit of a blame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlameCommit {
@@ -474,6 +538,53 @@ filename a.txt
         assert!(Arc::ptr_eq(&lines[0], &lines[1]));
         assert!(lines[2].is_uncommitted());
         assert!(!lines[0].is_uncommitted());
+    }
+
+    /// Comparing two branches with the real `git`.
+    #[test]
+    fn compare_two_branches() {
+        if git_exe().is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("graphyne-git-compare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| run(&dir, args, None).unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "core.autocrlf", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("old.txt"), "old\n").unwrap();
+        crate::commit_paths(&dir, &["a.txt".into(), "old.txt".into()], "Base").unwrap();
+        git(&["switch", "-q", "-c", "feature"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        std::fs::remove_file(dir.join("old.txt")).unwrap();
+        crate::commit_paths(&dir, &["a.txt".into(), "new.txt".into(), "old.txt".into()], "Feature work").unwrap();
+        git(&["switch", "-q", "main"]);
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        crate::commit_paths(&dir, &["b.txt".into()], "Main work").unwrap();
+
+        let c = compare_with(&dir, "feature").unwrap();
+        assert_eq!(c.only_other.iter().map(|e| e.summary.as_str()).collect::<Vec<_>>(), ["Feature work"]);
+        assert_eq!(c.only_current.iter().map(|e| e.summary.as_str()).collect::<Vec<_>>(), ["Main work"]);
+        assert_eq!(c.only_other[0].author, "Test");
+        let mut files = c.files.clone();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            files,
+            [
+                ("a.txt".to_string(), ChangeKind::Modified),
+                ("b.txt".to_string(), ChangeKind::Deleted),
+                ("new.txt".to_string(), ChangeKind::Added),
+                ("old.txt".to_string(), ChangeKind::Deleted),
+            ]
+        );
+        assert_eq!(file_at(&dir, "feature", "a.txt").as_deref(), Some("one\ntwo\n"));
+        assert_eq!(file_at(&dir, "HEAD", "new.txt"), None);
+        assert!(compare_with(&dir, "no-such-branch").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Stash, amend and cherry-pick with the real `git` in a temporary repository.

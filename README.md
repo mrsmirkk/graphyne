@@ -119,6 +119,12 @@ single portable `.exe`.
 - Diagnostics, completion with auto-import, documentation on hover (`Ctrl+Q`), go to definition
   (`Ctrl+B`, `F12`, `Ctrl+click`), parameter info (`Ctrl+P`), quick fixes with preview
   (`Alt+Enter`), inlay hints and usage counts, with incremental document sync.
+- **Problems** of the whole project (`Alt+6`, or the tab beside the terminals): what the language
+  servers report, by file, errors first; a click goes to the line. Rust (cargo check) and Python
+  (pyright, set to check every file) cover the whole project, other servers the open files; open
+  files without a server add their syntax errors, and possible secrets are listed too.
+- **TODO**: every `TODO`, `FIXME`, `HACK`, `XXX` and `BUG` comment of the project, next to Problems,
+  looked for again after each save.
 - **Rename** (`Shift+F6`) across the project, **Find Usages** (`Alt+F7`) as a list to jump through,
   **Reformat Code** (`Ctrl+Alt+L`; with a selection, only that). Without a language server Rename
   and Find Usages work within the open file.
@@ -312,6 +318,9 @@ single portable `.exe`.
   the files `C` for the merge window and is kept.
 - **Cherry-pick**: right-click a commit in **History** → Cherry-Pick copies it onto the current
   branch (conflicts stop it like a merge: Continue or Abort); Copy Hash is there too.
+- **Compare with Current**: the compare button of a branch in the branches popup. A window
+  lists the commits only that branch has, the ones only the current branch has, and the files
+  that differ; a file shows its two versions side by side (`↑` `↓` go through them).
 - **Annotate with Git Blame** (Search Everywhere → "blame"): who last changed each line and
   when, with the commit on hover.
 - Pull, push, branch switching, rollback, stash, cherry-pick and blame run your installed `git`:
@@ -456,6 +465,7 @@ Windows' order). `GRAPHYNE_STARTUP_TRACE=1` prints where start-up time goes.
 | Toggle comment, duplicate line, delete line | `Ctrl+/`, `Ctrl+D`, `Ctrl+Shift+K` |
 | Move line up / down | `Alt+Shift+↑` / `Alt+Shift+↓` |
 | Terminal: show / new tab / detach | `Ctrl+J` / `Ctrl+Shift+T` / `Alt+Shift+F12` |
+| Problems of the project | `Alt+6` |
 | Left / right panel | `Ctrl+1` / `Ctrl+Alt+B` |
 | Next / previous tab, close tab | `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+F4` |
 | Save / save as / save all | `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+Alt+S` |

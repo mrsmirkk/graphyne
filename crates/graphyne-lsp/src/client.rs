@@ -171,7 +171,16 @@ impl LspClient {
                                         items
                                             .iter()
                                             .map(|item| match (item.get("section").and_then(Value::as_str), &venv) {
-                                                (Some("python"), Some(python)) => json!({ "pythonPath": python }),
+                                                // The interpreter, and problems of every file of the project (not
+                                                // only the open ones): pyright reads `python.analysis` from here.
+                                                (Some("python"), python) => {
+                                                    let mut v = json!({ "analysis": { "diagnosticMode": "workspace" } });
+                                                    if let Some(python) = python {
+                                                        v["pythonPath"] = json!(python);
+                                                    }
+                                                    v
+                                                }
+                                                (Some("python.analysis"), _) => json!({ "diagnosticMode": "workspace" }),
                                                 _ => Value::Null,
                                             })
                                             .collect(),
