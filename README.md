@@ -418,6 +418,11 @@ Have an idea? Open an issue.
    settings, your `init.lua`); in a project it only adds `.graphyne/` (breakpoints) and, for Python,
    `.venv`.
 
+**"Windows protected your PC" / "Unknown publisher":** `graphyne.exe` isn't code-signed yet, so
+SmartScreen warns the first time you run a downloaded copy. Click **More info → Run anyway**. To
+get no warning at all, unblock the zip before unpacking it: right-click → **Properties** → tick
+**Unblock** (or `Unblock-File Graphyne-<version>-windows-x64.zip` in PowerShell).
+
 You can also start it with a folder: `graphyne.exe "C:\path\to\project"`, or drop a folder onto
 `graphyne.exe` in Explorer.
 
