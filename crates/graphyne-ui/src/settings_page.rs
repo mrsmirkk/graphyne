@@ -768,12 +768,19 @@ impl Render for SettingsPage {
             ));
 
         // Startup
-        let startup = card().child(row(
-            true,
-            "Reopen projects",
-            "Open the projects from the last session. Off: always start with the Welcome screen.",
-            toggle("settings-reopen", s.reopen_projects, |s, v| s.reopen_projects = v),
-        ));
+        let startup = card()
+            .child(row(
+                true,
+                "Reopen projects",
+                "Open the projects from the last session. Off: always start with the Welcome screen.",
+                toggle("settings-reopen", s.reopen_projects, |s, v| s.reopen_projects = v),
+            ))
+            .child(row(
+                false,
+                "Check for updates",
+                "Look for a newer Graphyne on GitHub at start and twice a day, and offer to install it. Check for Updates in the ☰ menu works either way.",
+                toggle("settings-updates", s.check_updates, |s, v| s.check_updates = v),
+            ));
 
         let keymap = self.keymap_section(&s, cx);
 

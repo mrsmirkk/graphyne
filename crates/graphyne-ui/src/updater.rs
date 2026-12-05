@@ -1,0 +1,293 @@
+//! Updates (one for the whole app, shown in every project window): look for a newer Graphyne
+//! on GitHub at start and twice a day (Settings → Updates), or when asked (Check for Updates);
+//! download it, check its SHA-256, put it over this copy and restart into it. The work itself
+//! is `graphyne_core::update`.
+
+use crate::app_settings;
+use crate::assets::Icon;
+use crate::components::icon;
+use crate::theme::{self, c, color, color_a};
+use gpui::{App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Task, div, prelude::FluentBuilder, px};
+use graphyne_core::update::{self, Release};
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub enum Phase {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Release),
+    Downloading(Release),
+    /// Installed over this copy: a restart runs it.
+    Ready(Release),
+    Failed(String),
+}
+
+pub struct Updater {
+    phase: Phase,
+    /// The card is up in the project windows.
+    card: bool,
+    /// "Later" on this version: the twice-a-day check doesn't bring it back.
+    dismissed: Option<String>,
+    dev_build: bool,
+    _work: Option<Task<()>>,
+    _timer: Task<()>,
+}
+
+struct GlobalUpdater(Entity<Updater>);
+impl Global for GlobalUpdater {}
+
+/// At start: remove what the last update left and start the timer of the automatic check.
+pub fn init(cx: &mut App) {
+    let dev_build = update::app_dir().is_some_and(|d| update::is_dev_build(&d));
+    if let Some(dir) = update::app_dir().filter(|_| !dev_build) {
+        cx.background_spawn(async move { update::clean_up(&dir) }).detach();
+    }
+    let updater = cx.new(|cx: &mut Context<Updater>| Updater {
+        phase: Phase::Idle,
+        card: false,
+        dismissed: None,
+        dev_build,
+        _work: None,
+        _timer: cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(20)).await;
+            loop {
+                let ok = this.update(cx, |u, cx| {
+                    if app_settings::get(cx).check_updates && !u.dev_build {
+                        u.check(false, cx);
+                    }
+                });
+                if ok.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(12 * 3600)).await;
+            }
+        }),
+    });
+    cx.set_global(GlobalUpdater(updater));
+}
+
+pub fn get(cx: &App) -> Option<Entity<Updater>> {
+    cx.try_global::<GlobalUpdater>().map(|g| g.0.clone())
+}
+
+/// The restart after an update didn't happen: say so on the card.
+pub fn failed(message: String, cx: &mut App) {
+    if let Some(u) = get(cx) {
+        u.update(cx, |u, cx| {
+            u.phase = Phase::Failed(message);
+            u.card = true;
+            cx.notify();
+        });
+    }
+}
+
+/// Check for Updates (menu, Search Everywhere): the card shows what it finds.
+pub fn check_now(cx: &mut App) {
+    if let Some(u) = get(cx) {
+        u.update(cx, |u, cx| u.check(true, cx));
+    }
+}
+
+impl Updater {
+    fn check(&mut self, manual: bool, cx: &mut Context<Self>) {
+        match &self.phase {
+            // Busy, or already found / installed: a manual check just shows that again.
+            Phase::Checking | Phase::Downloading(_) | Phase::Ready(_) | Phase::Available(_) if manual => {
+                self.card = true;
+                cx.notify();
+                return;
+            }
+            Phase::Checking | Phase::Downloading(_) | Phase::Ready(_) => return,
+            _ => {}
+        }
+        self.phase = Phase::Checking;
+        self.card = manual;
+        cx.notify();
+        let work = cx.background_spawn(async { update::check() });
+        self._work = Some(cx.spawn(async move |this, cx| {
+            let found = work.await;
+            this.update(cx, |u, cx| {
+                match found {
+                    Ok(Some(release)) => {
+                        u.card = manual || u.dismissed.as_deref() != Some(release.version.as_str());
+                        u.phase = Phase::Available(release);
+                    }
+                    Ok(None) => u.phase = Phase::UpToDate,
+                    Err(e) => {
+                        log::warn!("update check: {e}");
+                        u.phase = Phase::Failed(format!("Couldn't reach GitHub: {e}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn install(&mut self, cx: &mut Context<Self>) {
+        let Phase::Available(release) = self.phase.clone() else { return };
+        let (Some(app), Some(state)) = (update::app_dir(), graphyne_core::session::state_dir()) else {
+            self.phase = Phase::Failed("Graphyne can't tell where it runs from.".into());
+            cx.notify();
+            return;
+        };
+        self.phase = Phase::Downloading(release.clone());
+        cx.notify();
+        let dir = state.join("update");
+        let work = cx.background_spawn(async move {
+            let staged = update::download(&release, &dir)?;
+            let result = update::install(&staged, &app);
+            let _ = std::fs::remove_dir_all(&dir);
+            result.map(|_| release)
+        });
+        self._work = Some(cx.spawn(async move |this, cx| {
+            let done = work.await;
+            this.update(cx, |u, cx| {
+                u.phase = match done {
+                    Ok(release) => Phase::Ready(release),
+                    Err(e) => {
+                        log::warn!("update: {e}");
+                        Phase::Failed(format!("The update failed: {e}. This copy wasn't changed."))
+                    }
+                };
+                u.card = true;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn hide(&mut self, cx: &mut Context<Self>) {
+        if let Phase::Available(r) = &self.phase {
+            self.dismissed = Some(r.version.clone());
+        }
+        if matches!(self.phase, Phase::UpToDate | Phase::Failed(_)) {
+            self.phase = Phase::Idle;
+        }
+        self.card = false;
+        cx.notify();
+    }
+}
+
+fn mb(bytes: u64) -> String {
+    format!("{:.0} MB", (bytes as f64 / 1_048_576.).max(1.))
+}
+
+/// The card at the bottom right of a project window, while there is something to say.
+pub fn render_card(cx: &App) -> Option<gpui::AnyElement> {
+    let entity = get(cx)?;
+    let u = entity.read(cx);
+    if !u.card || matches!(u.phase, Phase::Idle) {
+        return None;
+    }
+    let current = update::current_version();
+    let button = |id: &'static str, label: &'static str, primary: bool| {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .px(px(12.))
+            .rounded(px(6.))
+            .border_1()
+            .cursor_pointer()
+            .text_size(px(theme::UI_SMALL))
+            .when(primary, |d| d.bg(color(c::ACCENT)).border_color(color(c::ACCENT)).text_color(color(0xFFFFFF)).hover(|s| s.bg(color_a(c::ACCENT, 0.85))))
+            .when(!primary, |d| d.border_color(color(c::POPUP_BORDER)).text_color(color(c::TEXT)).hover(|s| s.bg(color(c::HOVER))))
+            .child(label)
+    };
+    let hide = {
+        let entity = entity.clone();
+        move |label: &'static str| button("update-hide", label, false).on_click({
+            let entity = entity.clone();
+            move |_, _, cx| entity.update(cx, |u, cx| u.hide(cx))
+        })
+    };
+    let open_page = |id: &'static str, label: &'static str, url: String| button(id, label, false).on_click(move |_, _, cx| cx.open_url(&url));
+    let (ic, tint, title, text, buttons): (Icon, u32, SharedString, SharedString, Vec<gpui::AnyElement>) = match &u.phase {
+        Phase::Idle => return None,
+        Phase::Checking => (Icon::Refresh, c::TEXT_MUTED, "Checking for updates…".into(), format!("You have Graphyne {current}.").into(), vec![hide("Hide").into_any_element()]),
+        Phase::UpToDate => (Icon::Check, c::GREEN, "Graphyne is up to date".into(), format!("{current} is the newest version.").into(), vec![hide("OK").into_any_element()]),
+        Phase::Available(r) if u.dev_build => (
+            Icon::Sparkle,
+            c::ACCENT,
+            format!("Graphyne {} is out", r.version).into(),
+            format!("You have {current}. This copy runs from a cargo build folder, so it isn't replaced: update it with git pull and cargo build.").into(),
+            vec![open_page("update-notes", "What's new", r.page.clone()).into_any_element(), hide("Later").into_any_element()],
+        ),
+        Phase::Available(r) => {
+            let entity = entity.clone();
+            (
+                Icon::Sparkle,
+                c::ACCENT,
+                format!("Graphyne {} is out", r.version).into(),
+                format!(
+                    "You have {current}. The update ({}) is checked against its SHA-256 and replaces this copy; settings, plugins you installed and projects stay.",
+                    mb(r.size)
+                )
+                .into(),
+                vec![
+                    button("update-install", "Update", true).on_click(move |_, _, cx| entity.update(cx, |u, cx| u.install(cx))).into_any_element(),
+                    open_page("update-notes", "What's new", r.page.clone()).into_any_element(),
+                    hide("Later").into_any_element(),
+                ],
+            )
+        }
+        Phase::Downloading(r) => (
+            Icon::ArrowDown,
+            c::ACCENT,
+            format!("Downloading Graphyne {}…", r.version).into(),
+            format!("{} ({}), then it's checked and put in place.", r.zip_name, mb(r.size)).into(),
+            vec![hide("Hide").into_any_element()],
+        ),
+        Phase::Ready(r) => (
+            Icon::Check,
+            c::GREEN,
+            format!("Graphyne {} is installed", r.version).into(),
+            "Restart to use it. Your projects open again as they are now; unsaved files are saved first.".into(),
+            vec![
+                button("update-restart", "Restart now", true).on_click(|_, _, cx| crate::restart_app(cx)).into_any_element(),
+                hide("Later").into_any_element(),
+            ],
+        ),
+        Phase::Failed(e) => (
+            Icon::Warning,
+            c::YELLOW,
+            "Update failed".into(),
+            e.clone().into(),
+            vec![open_page("update-page", "Releases page", update::RELEASES_PAGE.to_string()).into_any_element(), hide("Close").into_any_element()],
+        ),
+    };
+    Some(
+        div()
+            .id("update-card")
+            .occlude()
+            .absolute()
+            .right(px(16.))
+            .bottom(px(theme::STATUS_BAR_HEIGHT + 10.))
+            .w(px(420.))
+            .p(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .rounded(px(10.))
+            .bg(color(c::POPUP))
+            .border_1()
+            .border_color(color(c::POPUP_BORDER))
+            .shadow_lg()
+            .font_family(theme::fonts().ui)
+            .text_size(px(theme::UI_TEXT))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon(ic, 14., color(tint)))
+                    .child(div().text_color(color(c::TEXT)).font_weight(gpui::FontWeight::MEDIUM).child(title)),
+            )
+            .child(div().text_color(color(c::TEXT_MUTED)).child(text))
+            .child(div().flex().gap(px(8.)).children(buttons))
+            .into_any_element(),
+    )
+}

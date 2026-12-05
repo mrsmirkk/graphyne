@@ -61,6 +61,9 @@ pub struct Settings {
     /// Reopen the last session's projects on launch (off: always the Welcome screen).
     #[serde(rename = "startup.reopen_projects")]
     pub reopen_projects: bool,
+    /// Look for a newer Graphyne on GitHub (at start and twice a day) and offer it.
+    #[serde(rename = "updates.check")]
+    pub check_updates: bool,
     /// Shortcuts changed in Settings → Keymap: command id → its keystrokes ("ctrl-shift-k";
     /// an empty list leaves the command without one). Commands not listed keep their defaults.
     pub keymap: std::collections::BTreeMap<String, Vec<String>>,
@@ -82,6 +85,7 @@ impl Default for Settings {
             ui_font: DEFAULT_UI_FONT.into(),
             shell: "auto".into(),
             reopen_projects: true,
+            check_updates: true,
             python_auto_env: true,
             python_uv: true,
             keymap: Default::default(),

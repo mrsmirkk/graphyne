@@ -33,6 +33,7 @@ mod terminal_view;
 mod test_runner;
 mod text_input;
 mod theme;
+mod updater;
 mod welcome;
 mod window_fit;
 mod workspace;
@@ -82,7 +83,11 @@ pub fn run() {
             writeln!(buf, "[{} {} {}] {}{at}", buf.timestamp(), record.level(), record.target(), record.args())
         })
         .init();
-    let root_arg = std::env::args().nth(1).map(PathBuf::from);
+    // The first argument is the project folder; `--reopen-session` (a restart after an update)
+    // reopens the session's projects even when Settings says to start with Welcome.
+    let first_arg = std::env::args().nth(1);
+    let force_reopen = first_arg.as_deref() == Some(RESTART_ARG);
+    let root_arg = first_arg.filter(|_| !force_reopen).map(PathBuf::from);
 
     let app = Application::new().with_assets(assets::Assets);
     mark("platform init");
@@ -95,6 +100,8 @@ pub fn run() {
         // LuaJIT plugins: the VM loads init.lua on its own thread.
         lua_bridge::init(cx);
         cx.on_action(|_: &actions::Quit, cx| quit_app(cx));
+        cx.on_action(|_: &actions::CheckForUpdates, cx| updater::check_now(cx));
+        updater::init(cx);
         cx.observe_keystrokes(|ev, _, _| {
             log::trace!(
                 "keystroke {:?} char {:?} mods {:?} -> action {:?} ctx {:?}",
@@ -111,7 +118,7 @@ pub fn run() {
         match root_arg.clone() {
             Some(root) => open_workspace(root, mark, cx),
             None => {
-                let reopen = app_settings::get(cx).reopen_projects;
+                let reopen = app_settings::get(cx).reopen_projects || force_reopen;
                 let last: Vec<PathBuf> = if reopen { session::load_session().open.into_iter().filter(|p| p.is_dir()).collect() } else { Vec::new() };
                 mark("session loaded");
                 if last.is_empty() {
@@ -183,14 +190,62 @@ pub(crate) fn project_closed(state: ProjectState, cx: &mut App) {
 pub(crate) fn quit_app(cx: &mut App) {
     // Deferred so that no window is mid-update and every one can be read.
     cx.defer(|cx| {
-        for handle in cx.windows() {
-            if let Some(ws) = handle.downcast::<workspace::Workspace>() {
-                ws.update(cx, |ws, window, cx| save_project_now(&ws.project_state(window, cx))).ok();
-            }
-        }
-        write_session();
+        remember_everything(cx);
         cx.quit();
     });
+}
+
+/// Every open project's layout and the session (which projects are open).
+fn remember_everything(cx: &mut App) {
+    for handle in cx.windows() {
+        if let Some(ws) = handle.downcast::<workspace::Workspace>() {
+            ws.update(cx, |ws, window, cx| save_project_now(&ws.project_state(window, cx))).ok();
+        }
+    }
+    write_session();
+}
+
+const RESTART_ARG: &str = "--reopen-session";
+
+/// After an update: save every file, remember the projects, start the new graphyne.exe with
+/// them and quit this one.
+pub(crate) fn restart_app(cx: &mut App) {
+    let mut saves = Vec::new();
+    for handle in cx.windows() {
+        if let Some(ws) = handle.downcast::<workspace::Workspace>() {
+            if let Ok(tasks) = ws.update(cx, |ws, _, cx| ws.save_all_panes(cx)) {
+                saves.extend(tasks);
+            }
+        }
+    }
+    cx.spawn(async move |cx| {
+        for save in saves {
+            save.await;
+        }
+        cx.update(|cx| {
+            remember_everything(cx);
+            match start_new_copy() {
+                Ok(()) => cx.quit(),
+                Err(e) => updater::failed(format!("Graphyne couldn't start the new version: {e}. Start graphyne.exe yourself."), cx),
+            }
+        })
+        .ok();
+    })
+    .detach();
+}
+
+fn start_new_copy() -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let dir = graphyne_core::update::app_dir().ok_or("no folder")?;
+    let mut cmd = Command::new(dir.join(graphyne_core::update::exe_name()));
+    cmd.arg(RESTART_ARG).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: nothing ties it to this process.
+        cmd.creation_flags(0x0000_0008 | 0x0000_0200);
+    }
+    cmd.spawn().map(drop).map_err(|e| e.to_string())
 }
 
 /// Where a project window goes: its saved place if that is still on a connected display —

@@ -34,6 +34,7 @@ pub mod secrets;
 pub mod session;
 pub mod testing;
 pub mod todo;
+pub mod update;
 pub mod settings;
 pub mod toolchain;
 

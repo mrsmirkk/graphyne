@@ -26,3 +26,5 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 # pytest's JUnit report (the version already in Cargo.lock).
 roxmltree = "0.20"
 pulldown-cmark.workspace = true
+# Versions of releases (the version already in Cargo.lock).
+semver = "1"

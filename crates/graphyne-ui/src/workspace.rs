@@ -543,6 +543,9 @@ impl Workspace {
             }
         }));
         subs.push(cx.observe(&pane, |_, _, cx| cx.notify()));
+        if let Some(updater) = crate::updater::get(cx) {
+            subs.push(cx.observe(&updater, |_, _, cx| cx.notify()));
+        }
 
         let mut ws = Self {
             focus_handle: cx.focus_handle(),
@@ -667,7 +670,7 @@ impl Workspace {
     }
 
     /// Every editor's unsaved text to disk, in both halves.
-    fn save_all_panes(&self, cx: &mut Context<Self>) -> Vec<gpui::Task<()>> {
+    pub(crate) fn save_all_panes(&self, cx: &mut Context<Self>) -> Vec<gpui::Task<()>> {
         self.panes.clone().into_iter().flat_map(|p| p.update(cx, |p, cx| p.save_all(cx))).collect()
     }
 
@@ -4051,6 +4054,7 @@ impl Workspace {
                     .child(separator())
                     .child(action("file-history", "Local History…", None, true, if has_editor { Box::new(LocalHistory) as Box<dyn gpui::Action> } else { Box::new(LocalHistoryProject) }))
                     .child(separator())
+                    .child(action("file-updates", "Check for Updates…", None, true, Box::new(crate::actions::CheckForUpdates)))
                     .child(action("file-settings", "Settings…", Some("Ctrl+,"), true, Box::new(OpenSettings)))
                     .child(action("file-exit", "Exit", None, true, Box::new(Quit)))
             }
@@ -4359,6 +4363,7 @@ impl Render for Workspace {
         let pip_offer = self.render_pip_offer(cx);
         let python_offer = self.render_python_offer(cx);
         let lsp_offer = self.render_lsp_offer(cx);
+        let update_card = crate::updater::render_card(cx);
         let menu = self.render_menu(cx);
 
         let center = div()
@@ -4549,6 +4554,7 @@ impl Render for Workspace {
             .children(pip_offer)
             .children(python_offer)
             .children(lsp_offer)
+            .children(update_card)
             .children(notifications)
             .children(menu)
             .children(self.render_python_menu(cx))

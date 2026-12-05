@@ -395,7 +395,7 @@ single portable `.exe`.
   - separate **interface, editor and terminal fonts** — any installed font, picked from a
     searchable list;
   - font sizes, usage / inlay hints, autosave and its delay, terminal shell, reopening projects on
-    launch, Python project set-up;
+    launch, checking for updates, Python project set-up;
   - a **Keymap**: about 65 commands with their shortcuts, searchable by name or by keys. Click a
     shortcut to record a new one, `+` adds another, `×` removes it. A shortcut another command
     already uses is flagged, with a button to take it away from there; changed commands can be
@@ -425,6 +425,13 @@ get no warning at all, unblock the zip before unpacking it: right-click → **Pr
 
 You can also start it with a folder: `graphyne.exe "C:\path\to\project"`, or drop a folder onto
 `graphyne.exe` in Explorer.
+
+**Updates:** Graphyne looks for a newer release here at start and twice a day, and a card offers
+it. **Update** downloads the package, checks it against the SHA-256 GitHub lists for it and puts it
+over the copy you run (your settings live elsewhere and plugins you installed stay); **Restart
+now** saves your files and reopens your projects in the new version. **Check for Updates…** is in
+the ☰ menu; Settings → Startup turns the automatic check off. A copy built from source (running
+from `target/`) only points to the release.
 
 **Requirements:** Windows 10 or 11 (x64) with a DirectX 11 GPU. JetBrains Mono and Inter fonts are
 used when installed (otherwise Cascadia Mono / Segoe UI). For language features, run and debug,

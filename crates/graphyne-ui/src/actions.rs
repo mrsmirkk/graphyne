@@ -22,6 +22,7 @@ actions!(
         SaveAs,
         CloseAllTabs,
         Quit,
+        CheckForUpdates,
         NextTab,
         PrevTab,
         FindInFiles,

@@ -59,6 +59,21 @@ fn curl(url: &str, to: &Path) -> Result<(), String> {
     Err(last)
 }
 
+/// The body of `url` (an API answer or a checksum file: small) with the system's curl.
+pub fn get_text(url: &str, headers: &[&str]) -> Result<String, String> {
+    let mut cmd = hidden(&system_tool("curl"));
+    cmd.args(["-fsSL", "--retry", "2", "--connect-timeout", "15", "--max-time", "60"]);
+    for header in headers {
+        cmd.arg("-H").arg(header);
+    }
+    let out = cmd.arg(url).output().map_err(|e| format!("curl: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() { format!("curl failed ({})", out.status) } else { err });
+    }
+    String::from_utf8(out.stdout).map_err(|e| e.to_string())
+}
+
 /// Download one file (no archive) to `dest`, checked against its SHA-256 first.
 pub fn fetch_file(url: &str, sha256: &str, dest: &Path) -> Result<(), String> {
     let dir = dest.parent().ok_or("no folder")?;

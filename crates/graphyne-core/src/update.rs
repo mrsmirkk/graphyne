@@ -1,0 +1,347 @@
+//! Updates from the project's GitHub releases: is there a newer Graphyne, download and check
+//! its package, and put it in place of the running copy. Windows lets a running exe (or a
+//! loaded DLL) be renamed but not overwritten, so every file the package replaces is renamed
+//! to `<name>.old-update` first; the next start removes those. Blocking — call from
+//! background threads.
+
+use crate::download;
+use std::path::{Path, PathBuf};
+
+pub const REPO: &str = "mrsmirkk/graphyne";
+pub const RELEASES_PAGE: &str = "https://github.com/mrsmirkk/graphyne/releases";
+/// What a replaced file is renamed to until the next start removes it.
+const OLD_SUFFIX: &str = ".old-update";
+const HEADERS: [&str; 3] = ["Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28", "User-Agent: Graphyne-Updater"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Release {
+    /// "0.1.0-alpha.19" (the tag without its "v").
+    pub version: String,
+    /// The release's page (its notes).
+    pub page: String,
+    pub zip_url: String,
+    pub zip_name: String,
+    pub size: u64,
+    /// The package's SHA-256 as GitHub lists it, or the URL of its `.sha256` file.
+    pub sha256: Option<String>,
+    pub sha256_url: Option<String>,
+}
+
+/// The running version (`GRAPHYNE_UPDATE_CURRENT` pretends another one, for tests).
+pub fn current_version() -> String {
+    std::env::var("GRAPHYNE_UPDATE_CURRENT").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// The package of this computer's build: `Graphyne-<version>-<suffix>`.
+fn package_suffix() -> Option<&'static str> {
+    if cfg!(all(windows, target_arch = "x86_64")) { Some("-windows-x64.zip") } else { None }
+}
+
+pub fn exe_name() -> &'static str {
+    if cfg!(windows) { "graphyne.exe" } else { "graphyne" }
+}
+
+/// The folder of the running graphyne.exe.
+pub fn app_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+}
+
+/// Graphyne runs from a cargo build folder (`target/release`): an update would overwrite the
+/// build, so it is only pointed to.
+pub fn is_dev_build(app_dir: &Path) -> bool {
+    app_dir.parent().and_then(|p| p.file_name()).is_some_and(|n| n == "target")
+}
+
+/// Ask GitHub (or `GRAPHYNE_UPDATE_URL`, for tests) for the releases: the newest one above the
+/// running version that has a package for this computer.
+pub fn check() -> Result<Option<Release>, String> {
+    let url = std::env::var("GRAPHYNE_UPDATE_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| format!("https://api.github.com/repos/{REPO}/releases?per_page=20"));
+    let json = download::get_text(&url, &HEADERS)?;
+    newest(&json, &current_version())
+}
+
+/// The newest release in GitHub's release list `json` above `current` with a package for this
+/// computer that can be checked (a SHA-256). Pre-releases count while `current` is one.
+pub fn newest(json: &str, current: &str) -> Result<Option<Release>, String> {
+    let Some(suffix) = package_suffix() else { return Ok(None) };
+    newest_for(json, current, suffix)
+}
+
+fn newest_for(json: &str, current: &str, suffix: &str) -> Result<Option<Release>, String> {
+    let current = semver::Version::parse(current.trim().trim_start_matches('v')).map_err(|e| format!("version {current}: {e}"))?;
+    let list: Vec<serde_json::Value> = serde_json::from_str(json).map_err(|e| format!("the list of releases can't be read: {e}"))?;
+    let mut best: Option<(semver::Version, Release)> = None;
+    for r in &list {
+        if r["draft"].as_bool() == Some(true) {
+            continue;
+        }
+        let tag = r["tag_name"].as_str().unwrap_or_default();
+        let Ok(version) = semver::Version::parse(tag.trim_start_matches('v')) else { continue };
+        if version <= current || (!version.pre.is_empty() && current.pre.is_empty()) || best.as_ref().is_some_and(|(b, _)| *b >= version) {
+            continue;
+        }
+        let assets = r["assets"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let name = |a: &serde_json::Value| a["name"].as_str().unwrap_or_default().to_string();
+        let Some(zip) = assets.iter().find(|a| name(a).starts_with("Graphyne-") && name(a).ends_with(suffix)) else { continue };
+        let zip_name = name(zip);
+        let Some(zip_url) = zip["browser_download_url"].as_str() else { continue };
+        let sha256 = zip["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(str::to_ascii_lowercase).filter(|h| is_sha256(h));
+        let sha256_url = assets.iter().find(|a| name(a) == format!("{zip_name}.sha256")).and_then(|a| a["browser_download_url"].as_str()).map(str::to_string);
+        if sha256.is_none() && sha256_url.is_none() {
+            continue;
+        }
+        let release = Release {
+            version: version.to_string(),
+            page: r["html_url"].as_str().unwrap_or(RELEASES_PAGE).to_string(),
+            zip_url: zip_url.to_string(),
+            zip_name,
+            size: zip["size"].as_u64().unwrap_or(0),
+            sha256,
+            sha256_url,
+        };
+        best = Some((version, release));
+    }
+    Ok(best.map(|(_, r)| r))
+}
+
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Download `release` into `dir` (emptied first), check its SHA-256 and unpack it. Returns the
+/// unpacked folder that holds graphyne.exe.
+pub fn download(release: &Release, dir: &Path) -> Result<PathBuf, String> {
+    let sha256 = match (&release.sha256, &release.sha256_url) {
+        (Some(h), _) => h.clone(),
+        (None, Some(url)) => {
+            let text = download::get_text(url, &HEADERS[2..])?;
+            let h = text.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+            if !is_sha256(&h) {
+                return Err(format!("{url} doesn't hold a SHA-256"));
+            }
+            h
+        }
+        (None, None) => return Err("the release has no SHA-256 to check the package against".into()),
+    };
+    let _ = std::fs::remove_dir_all(dir);
+    let staging = download::fetch_unpacked(&release.zip_url, &sha256, dir).map_err(|e| {
+        if e.starts_with("the file's SHA-256") {
+            log::warn!("update {}: {e}", release.version);
+            "the download doesn't match the SHA-256 the release lists (damaged or changed on the way)".to_string()
+        } else {
+            e
+        }
+    })?;
+    app_folder_in(&staging).ok_or_else(|| format!("{} has no {}", release.zip_name, exe_name()))
+}
+
+/// graphyne.exe at the top of the unpacked package or in its single folder.
+fn app_folder_in(staging: &Path) -> Option<PathBuf> {
+    if staging.join(exe_name()).is_file() {
+        return Some(staging.to_path_buf());
+    }
+    let dirs: Vec<PathBuf> = std::fs::read_dir(staging).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    match dirs.as_slice() {
+        [one] if one.join(exe_name()).is_file() => Some(one.clone()),
+        _ => None,
+    }
+}
+
+fn old_name(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(OLD_SUFFIX);
+    path.with_file_name(name)
+}
+
+fn files_under(root: &Path, at: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(at)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            files_under(root, &path, out)?;
+        } else if let Ok(rel) = path.strip_prefix(root) {
+            out.push(rel.to_path_buf());
+        }
+    }
+    Ok(())
+}
+
+/// Put the unpacked package `from` over the app folder `to`: each of its files replaces its
+/// namesake (renamed to `<name>.old-update` first), new ones are added, and files only `to`
+/// has (plugins you installed) stay. Anything failing halfway puts the old files back.
+/// Returns how many files were put in place.
+pub fn install(from: &Path, to: &Path) -> Result<usize, String> {
+    let mut files = Vec::new();
+    files_under(from, from, &mut files).map_err(|e| format!("{}: {e}", from.display()))?;
+    if !files.iter().any(|f| f.as_path() == Path::new(exe_name())) {
+        return Err(format!("the package has no {}", exe_name()));
+    }
+    // A folder Graphyne can't write to (Program Files) fails here, before anything changed.
+    let probe = to.join(".graphyne-update-probe");
+    std::fs::write(&probe, b"").map_err(|e| format!("Graphyne can't write to {}: {e}", to.display()))?;
+    let _ = std::fs::remove_file(&probe);
+
+    let mut renamed: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut added: Vec<PathBuf> = Vec::new();
+    let undo = |renamed: &[(PathBuf, PathBuf)], added: &[PathBuf]| {
+        for path in added {
+            let _ = std::fs::remove_file(path);
+        }
+        for (path, old) in renamed.iter().rev() {
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::rename(old, path);
+        }
+    };
+    for rel in &files {
+        let (src, dst) = (from.join(rel), to.join(rel));
+        let step = (|| -> Result<(), String> {
+            if let Some(dir) = dst.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            if dst.exists() {
+                let old = old_name(&dst);
+                let _ = std::fs::remove_file(&old);
+                std::fs::rename(&dst, &old).map_err(|e| format!("{}: {e}", dst.display()))?;
+                renamed.push((dst.clone(), old));
+            } else {
+                added.push(dst.clone());
+            }
+            std::fs::copy(&src, &dst).map(drop).map_err(|e| format!("{}: {e}", dst.display()))
+        })();
+        if let Err(e) = step {
+            undo(&renamed, &added);
+            return Err(e);
+        }
+    }
+    // What isn't running can go now; graphyne.exe itself waits for the next start.
+    for (_, old) in &renamed {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(files.len())
+}
+
+/// Remove what the last update left: the replaced files that were running then.
+pub fn clean_up(app_dir: &Path) {
+    fn walk(dir: &Path, depth: usize) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < 4 {
+                    walk(&path, depth + 1);
+                }
+            } else if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(OLD_SUFFIX)) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    walk(app_dir, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIST: &str = r#"[
+      {"tag_name":"v0.1.0-alpha.20","draft":true,"html_url":"d","assets":[{"name":"Graphyne-0.1.0-alpha.20-windows-x64.zip","browser_download_url":"z20","size":1,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},
+      {"tag_name":"v0.1.0-alpha.19","draft":false,"html_url":"p19","assets":[
+        {"name":"Graphyne-0.1.0-alpha.19-windows-x64.zip","browser_download_url":"z19","size":16000000,"digest":"sha256:ABCDEFabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123"},
+        {"name":"Graphyne-0.1.0-alpha.19-windows-x64.zip.sha256","browser_download_url":"s19","size":107}]},
+      {"tag_name":"v0.1.0-alpha.18","draft":false,"html_url":"p18","assets":[
+        {"name":"Graphyne-0.1.0-alpha.18-windows-x64.zip","browser_download_url":"z18","size":15000000},
+        {"name":"Graphyne-0.1.0-alpha.18-windows-x64.zip.sha256","browser_download_url":"s18","size":107}]},
+      {"tag_name":"v0.1.0-alpha.9","draft":false,"html_url":"p9","assets":[]}
+    ]"#;
+
+    #[test]
+    fn picks_the_newest_published_release_with_a_package() {
+        let r = newest_for(LIST, "0.1.0-alpha.17", "-windows-x64.zip").unwrap().unwrap();
+        // alpha.20 is a draft; alpha.19 > alpha.18 (numbers, not text: 19 > 9 too).
+        assert_eq!(r.version, "0.1.0-alpha.19");
+        assert_eq!(r.page, "p19");
+        assert_eq!(r.zip_url, "z19");
+        assert_eq!(r.size, 16_000_000);
+        assert_eq!(r.sha256.as_deref(), Some("abcdefabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123"));
+        assert_eq!(r.sha256_url.as_deref(), Some("s19"));
+        // Without GitHub's digest the .sha256 file is used.
+        let only18 = LIST.replace("v0.1.0-alpha.19", "v0.1.0-alpha.16");
+        let r = newest_for(&only18, "0.1.0-alpha.17", "-windows-x64.zip").unwrap().unwrap();
+        assert_eq!((r.version.as_str(), r.sha256.as_deref(), r.sha256_url.as_deref()), ("0.1.0-alpha.18", None, Some("s18")));
+    }
+
+    #[test]
+    fn nothing_newer_or_no_package() {
+        assert_eq!(newest_for(LIST, "0.1.0-alpha.19", "-windows-x64.zip").unwrap(), None);
+        assert_eq!(newest_for(LIST, "v0.1.0-alpha.19", "-windows-x64.zip").unwrap(), None);
+        assert_eq!(newest_for(LIST, "0.1.0-alpha.17", "-linux-x64.tar.gz").unwrap(), None);
+        // A stable version isn't offered pre-releases.
+        assert_eq!(newest_for(LIST, "0.0.9", "-windows-x64.zip").unwrap(), None);
+        assert!(newest_for("{}", "0.1.0", "-windows-x64.zip").is_err());
+        assert!(newest_for(LIST, "not a version", "-windows-x64.zip").is_err());
+    }
+
+    #[test]
+    fn install_replaces_keeps_and_cleans_up() {
+        let base = std::env::temp_dir().join(format!("graphyne-update-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (pkg, app) = (base.join("pkg"), base.join("app"));
+        for (dir, files) in [(&pkg, &[("graphyne.exe", "new exe"), ("README.md", "new readme"), ("plugins/zig/init.lua", "new zig")][..]), (&app, &[("graphyne.exe", "old exe"), ("README.md", "old readme"), ("plugins/mine/init.lua", "mine")][..])] {
+            for (rel, text) in files {
+                let p = dir.join(rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, text).unwrap();
+            }
+        }
+        // graphyne.exe "running": its old copy can't be removed after the swap on Windows; here
+        // it can, so make the leftover by hand for clean_up.
+        assert_eq!(install(&pkg, &app).unwrap(), 3);
+        let read = |rel: &str| std::fs::read_to_string(app.join(rel)).unwrap();
+        assert_eq!(read("graphyne.exe"), "new exe");
+        assert_eq!(read("README.md"), "new readme");
+        assert_eq!(read("plugins/zig/init.lua"), "new zig");
+        assert_eq!(read("plugins/mine/init.lua"), "mine");
+        assert!(!app.join("README.md.old-update").exists());
+        std::fs::write(app.join("graphyne.exe.old-update"), "old exe").unwrap();
+        std::fs::write(app.join("plugins/zig/grammar.dll.old-update"), "old dll").unwrap();
+        clean_up(&app);
+        assert!(!app.join("graphyne.exe.old-update").exists());
+        assert!(!app.join("plugins/zig/grammar.dll.old-update").exists());
+        assert_eq!(read("plugins/mine/init.lua"), "mine");
+
+        // A package without graphyne.exe changes nothing.
+        std::fs::remove_file(pkg.join("graphyne.exe")).unwrap();
+        assert!(install(&pkg, &app).is_err());
+        assert_eq!(read("graphyne.exe"), "new exe");
+        assert_eq!(app_folder_in(&base), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The real GitHub API (run by hand: `cargo test -p graphyne-core update -- --ignored`).
+    #[test]
+    #[ignore]
+    fn github_lists_a_newer_release() {
+        let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=20");
+        let json = download::get_text(&url, &HEADERS).unwrap();
+        let r = newest(&json, "0.1.0-alpha.1").unwrap().unwrap();
+        assert!(r.zip_name.ends_with("-windows-x64.zip"), "{r:?}");
+        assert!(r.sha256.is_some(), "GitHub lists the package's digest: {r:?}");
+        println!("{r:?}");
+    }
+
+    #[test]
+    fn finds_the_app_folder_in_a_package() {
+        let base = std::env::temp_dir().join(format!("graphyne-update-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let inner = base.join("Graphyne-0.1.0-alpha.19-windows-x64");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join(exe_name()), "x").unwrap();
+        assert_eq!(app_folder_in(&base), Some(inner.clone()));
+        std::fs::write(base.join(exe_name()), "x").unwrap();
+        assert_eq!(app_folder_in(&base), Some(base.clone()));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(is_dev_build(Path::new(r"D:\src\graphyne\target\release")));
+        assert!(!is_dev_build(Path::new(r"C:\Tools\Graphyne-0.1.0-alpha.18-windows-x64")));
+    }
+}
