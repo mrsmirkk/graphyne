@@ -59,7 +59,8 @@ single portable `.exe`.
   console, a fast data grid with editing, export and CSV import, SSH tunnels; passwords stay in
   the Windows Credential Manager.
 - **HTTP client** — requests written in `.http` files, sent with ▶ or `Ctrl+Enter` from the
-  editor; the answer beside them, environments for `{{variables}}`.
+  editor; the answer beside them, environments for `{{variables}}`. The files are highlighted,
+  complete variables, methods and headers, and underline a variable defined nowhere.
 - **Picks up where you left off** — open tabs, cursors, scroll positions, folded code, panels and
   window placement come back on the next launch.
 - **Extensible with LuaJIT** — themes, new languages (with tree-sitter highlighting), shortcuts
@@ -410,6 +411,14 @@ single portable `.exe`.
   `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}` and `{{$env.NAME}}` are made up when
   the request is sent. An unknown variable stops the request before it is sent and says where to
   add it.
+- **Editing `.http` files**: methods, URLs, query parameters, headers, `{{variables}}`, `###`
+  names and comments in their own colours, JSON bodies highlighted as JSON — in the editor, in
+  diffs, in ` ```http ` blocks of Markdown and in the panel's Request and Headers tabs.
+  Completion offers the variables after `{{` (the file's own, every environment's and the made-up
+  `$` ones), the methods at the start of a request, header names and the common values of
+  `Content-Type`, `Accept`, `Authorization` and a few more. A variable defined nowhere is
+  underlined before anything is sent, with a hint on hover, and counts as a warning; saving an
+  environment file checks again.
 
 ### Navigation and workspace
 - **File operations in the project tree**: right-click for New File, New Folder, Rename, Delete,

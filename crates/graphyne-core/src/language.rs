@@ -31,6 +31,8 @@ pub enum LanguageId {
     Markdown,
     Shell,
     PowerShell,
+    /// `.http` / `.rest` requests (coloured without tree-sitter).
+    Http,
     PlainText,
     /// Added by an extension (`graphyne.languages.register`): index into the registry.
     Plugin(u16),
@@ -152,6 +154,7 @@ impl LanguageId {
             "md" | "markdown" => LanguageId::Markdown,
             "sh" | "bash" | "zsh" => LanguageId::Shell,
             "ps1" | "psm1" => LanguageId::PowerShell,
+            "http" | "rest" => LanguageId::Http,
             _ => plugin_language_for(file_name, &ext).unwrap_or(LanguageId::PlainText),
         }
     }
@@ -199,6 +202,7 @@ impl LanguageId {
             Markdown => info!("Markdown", "MD", 0x7C9CBF, None, None, None, None),
             Shell => info!("Shell", "SH", 0x89B482, Some("#"), Some("bash-language-server"), None, None),
             PowerShell => info!("PowerShell", "PS", 0x5391FE, Some("#"), None, None, None),
+            Http => info!("HTTP Request", "API", 0x3FA9F5, Some("#"), None, None, None),
             PlainText => info!("Plain Text", "TXT", 0x8A8F98, None, None, None, None),
             Plugin(ix) => plugin_language(ix).map(|l| l.info).unwrap_or_else(|| PlainText.info()),
         }

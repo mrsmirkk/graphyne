@@ -32,6 +32,7 @@ use std::time::Duration;
 
 mod blame;
 mod find;
+mod http;
 mod lsp;
 mod markdown;
 mod multicursor;
@@ -144,6 +145,8 @@ struct CompletionEntry {
     detail: Option<String>,
     kind: u8,
     lsp: Option<graphyne_lsp::model::Completion>,
+    /// What goes in instead of the label (`.http`: `Content-Type: `, `host}}`).
+    insert: Option<String>,
 }
 
 struct Completion {
@@ -223,6 +226,10 @@ pub struct Editor {
     pub tests: Option<Arc<EditorTests>>,
     /// The request lines of a `.http` / `.rest` file: ▶ in the gutter.
     pub http_requests: Option<Arc<Vec<usize>>>,
+    /// `.http`: what `{{` can be followed by (name, where it comes from) and the `{{names}}`
+    /// nothing defines (underlined).
+    http_variables: Arc<Vec<(String, String)>>,
+    http_unknown: Arc<Vec<graphyne_core::http_client::UnknownVariable>>,
     test_runner: Option<Entity<crate::test_runner::TestRunner>>,
     /// Right click on ▶: Run / Debug for that test, at the mouse.
     test_menu: Option<(TestItem, Point<Pixels>)>,
@@ -300,6 +307,8 @@ impl Editor {
             _debug_sub: debug_sub,
             tests: None,
             http_requests: None,
+            http_variables: Arc::new(Vec::new()),
+            http_unknown: Arc::new(Vec::new()),
             test_runner: None,
             test_menu: None,
             _tests_sub: None,
@@ -394,9 +403,10 @@ impl Editor {
     /// (errors, warnings): language-server diagnostics when attached, tree-sitter syntax
     /// errors otherwise; Secrets Guard findings count as warnings.
     pub fn problem_count(&self) -> (usize, usize) {
+        let warnings = self.secrets.len() + self.http_unknown.len();
         match self.lsp_problem_count() {
-            Some((e, w)) => (e, w + self.secrets.len()),
-            None => (self.syntax_errors.len(), self.secrets.len()),
+            Some((e, w)) => (e, w + warnings),
+            None => (self.syntax_errors.len(), warnings),
         }
     }
 
@@ -577,10 +587,12 @@ impl Editor {
                     let scan_slice = &text[..floor_char_boundary(&text, 2 * 1024 * 1024)];
                     let secrets = graphyne_core::secrets::scan(scan_slice);
                     let words = collect_words(scan_slice);
-                    let http = file
-                        .as_ref()
-                        .filter(|(path, _)| graphyne_core::http_client::is_http_file(path))
-                        .map(|_| graphyne_core::http_client::parse(scan_slice).requests.iter().map(|r| r.line).collect::<Vec<_>>());
+                    // `.http`: the requests, and the variables of the file and its environments.
+                    let http = file.as_ref().filter(|(path, _)| graphyne_core::http_client::is_http_file(path)).map(|(path, root)| {
+                        let dir = path.parent().unwrap_or(root);
+                        let envs = graphyne_core::http_client::Environments::find(dir, root);
+                        graphyne_core::http_client::insight(scan_slice, &envs)
+                    });
                     let tests = file.and_then(|(path, root)| {
                         let framework = testing::framework_for(&path, &root)?;
                         let items = testing::discover(framework, &path, &root, scan_slice);
@@ -595,7 +607,18 @@ impl Editor {
                     this.secrets = Arc::new(secrets);
                     this.words = Arc::new(words);
                     this.tests = tests.map(Arc::new);
-                    this.http_requests = http.map(Arc::new);
+                    match http {
+                        Some(h) => {
+                            this.http_requests = Some(Arc::new(h.requests));
+                            this.http_variables = Arc::new(h.variables);
+                            this.http_unknown = Arc::new(h.unknown);
+                        }
+                        None => {
+                            this.http_requests = None;
+                            this.http_variables = Arc::new(Vec::new());
+                            this.http_unknown = Arc::new(Vec::new());
+                        }
+                    }
                     cx.notify();
                 }
             })
@@ -1692,6 +1715,9 @@ impl Editor {
     }
 
     fn update_completion_inner(&mut self, explicit: bool, cx: &mut Context<Self>) {
+        if self.http_completion(explicit, cx) {
+            return;
+        }
         let pos = self.sel.head;
         let start = self.word_start_before(pos);
         let prefix = self.buffer.slice_to_string(start..pos);
@@ -1738,7 +1764,7 @@ impl Editor {
                     .map(|m| {
                         let label = candidates[m.index].clone();
                         let kind = if keywords_static_contains(&label) { 14 } else { 1 };
-                        CompletionEntry { label, indices: m.indices, detail: None, kind, lsp: None }
+                        CompletionEntry { label, indices: m.indices, detail: None, kind, lsp: None, insert: None }
                     })
                     .collect()
             }
@@ -1752,6 +1778,10 @@ impl Editor {
         let Some(entry) = comp.items.get(comp.selected).cloned() else { return };
         if let Some(item) = entry.lsp {
             self.accept_lsp_completion(item, comp.word_start, cx);
+            return;
+        }
+        if let Some(insert) = entry.insert {
+            self.accept_http_completion(insert, comp.word_start, cx);
             return;
         }
         let word = entry.label;
@@ -2745,21 +2775,26 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             // Rows longer than can be drawn (a minified file's single line is the whole file)
             // are highlighted only as far as they are drawn, row by row.
             let max_row_bytes = MAX_RENDER_COLS * 4;
-            let spans = match &e.tree {
-                Some(tree) if end_byte - start_byte <= max_row_bytes * (last_row - first_row + 1) / 2 => {
-                    graphyne_syntax::highlight(e.language, tree, rope, start_byte..end_byte)
-                }
-                Some(tree) => (first_row..=last_row.min(len_lines.saturating_sub(1)))
+            // `.http` has no tree: it is coloured line by line.
+            let highlight = |range: Range<usize>| match &e.tree {
+                Some(tree) => graphyne_syntax::highlight(e.language, tree, rope, range),
+                None if e.language == LanguageId::Http => graphyne_syntax::http::highlight(rope, range),
+                None => Vec::new(),
+            };
+            let spans = if end_byte - start_byte <= max_row_bytes * (last_row - first_row + 1) / 2 {
+                highlight(start_byte..end_byte)
+            } else {
+                (first_row..=last_row.min(len_lines.saturating_sub(1)))
                     .flat_map(|row| {
                         let from = rope.line_to_byte(row);
                         let to = if row + 1 >= len_lines { rope.len_bytes() } else { rope.line_to_byte(row + 1) };
-                        graphyne_syntax::highlight(e.language, tree, rope, from..to.min(from + max_row_bytes))
+                        highlight(from..to.min(from + max_row_bytes))
                     })
-                    .collect(),
-                None => Vec::new(),
+                    .collect()
             };
             let errors = e.syntax_errors.clone();
             let secrets = e.secrets.clone();
+            let http_unknown = e.http_unknown.clone();
             let lsp_diags = e.lsp.diags.clone();
             let use_lsp_diags = e.lsp.client.is_some();
 
@@ -2812,7 +2847,8 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 let mut kinds: Vec<HighlightKind> = Vec::with_capacity(col_to_byte.len());
                 let mut underline: Vec<Option<gpui::Hsla>> = Vec::with_capacity(col_to_byte.len());
                 let mut byte = line_start_byte;
-                let secret_cols: Vec<(usize, usize)> = secrets.iter().filter(|s| s.line == row).map(|s| (s.column, s.column + 8)).collect();
+                let mut secret_cols: Vec<(usize, usize)> = secrets.iter().filter(|s| s.line == row).map(|s| (s.column, s.column + 8)).collect();
+                secret_cols.extend(http_unknown.iter().filter(|u| u.line == row).map(|u| (u.column, u.column + u.len)));
                 for (col, ch) in text.chars().take(MAX_RENDER_COLS).enumerate() {
                     while span_ix < spans.len() && spans[span_ix].range.end <= byte {
                         span_ix += 1;
@@ -3387,7 +3423,7 @@ impl Editor {
                     .text_size(px(theme::code_size() - 0.5))
                     .children(items.into_iter().enumerate().map(move |(ix, entry)| {
                         let entity = entity.clone();
-                        let (badge, badge_color) = if entry.lsp.is_some() || entry.kind == 14 {
+                        let (badge, badge_color) = if entry.lsp.is_some() || entry.insert.is_some() || entry.kind == 14 {
                             graphyne_lsp::model::kind_badge(entry.kind)
                         } else {
                             ("abc", c::TEXT_DIM)

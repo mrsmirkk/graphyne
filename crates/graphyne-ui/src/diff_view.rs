@@ -267,16 +267,16 @@ fn compare_texts(path: &Path, base: String, current: String) -> Loaded {
 pub(crate) fn side(text: &str, lang: LanguageId) -> Side {
     let lines: Vec<SharedString> = text.lines().map(|l| SharedString::from(l.to_string())).collect();
     let mut spans: LineSpans = vec![Vec::new(); lines.len()];
-    if text.len() < 2 * 1024 * 1024 && graphyne_syntax::supports(lang) {
+    if text.len() < 2 * 1024 * 1024 && graphyne_syntax::can_highlight(lang) {
         let rope = ropey::Rope::from_str(text);
-        if let Some(tree) = graphyne_syntax::parse(lang, &rope, None) {
+        {
             let mut starts = Vec::with_capacity(lines.len());
             let mut off = 0;
             for l in text.split_inclusive('\n') {
                 starts.push(off);
                 off += l.len();
             }
-            for s in graphyne_syntax::highlight(lang, &tree, &rope, 0..text.len()) {
+            for s in graphyne_syntax::highlight_text(lang, &rope) {
                 let mut line = starts.partition_point(|&st| st <= s.range.start).saturating_sub(1);
                 let mut start = s.range.start;
                 while line < lines.len() && start < s.range.end {

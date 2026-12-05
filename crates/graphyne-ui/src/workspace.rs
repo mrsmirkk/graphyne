@@ -437,6 +437,10 @@ impl Workspace {
         subs.push(cx.observe(&git, |_, _, cx| cx.notify()));
         let pane_handler = |this: &mut Self, ev: &PaneEvent, window: &mut Window, cx: &mut Context<Self>| match ev {
             PaneEvent::Saved => {
+                // An environment file may have been saved: `.http` files see its variables.
+                for e in this.editors(cx) {
+                    e.update(cx, |e, cx| e.refresh_http(cx));
+                }
                 this.problems.update(cx, |p, cx| p.rescan(cx));
                 this.git.update(cx, |g, cx| g.refresh(cx));
                 cx.notify();

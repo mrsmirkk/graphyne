@@ -28,6 +28,7 @@ fn fence_language(tag: &str) -> Option<LanguageId> {
         "c" => LanguageId::C,
         "cpp" | "c++" => LanguageId::Cpp,
         "json" => LanguageId::Json,
+        "http" | "rest" => LanguageId::Http,
         "toml" => LanguageId::Toml,
         "php" => LanguageId::Php,
         "java" => LanguageId::Java,
@@ -49,8 +50,7 @@ fn fence_language(tag: &str) -> Option<LanguageId> {
 fn highlight_code(code: &str, lang: Option<LanguageId>) -> Vec<(Range<usize>, HighlightStyle)> {
     let Some(lang) = lang else { return Vec::new() };
     let rope = Rope::from_str(code);
-    let Some(tree) = graphyne_syntax::parse(lang, &rope, None) else { return Vec::new() };
-    graphyne_syntax::highlight(lang, &tree, &rope, 0..code.len())
+    graphyne_syntax::highlight_text(lang, &rope)
         .into_iter()
         .map(|s| (s.range, HighlightStyle { color: Some(theme::syntax(s.kind)), ..Default::default() }))
         .collect()

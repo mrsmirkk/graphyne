@@ -77,7 +77,7 @@ pub fn specs_for(lang: LanguageId) -> &'static [ServerSpec] {
         Sql => SQL,
         Toml => TOML,
         Shell => SHELL,
-        Yaml | Markdown | PowerShell | PlainText => &[],
+        Yaml | Markdown | PowerShell | Http | PlainText => &[],
         Plugin(ix) => PLUGIN_SERVERS.read().unwrap_or_else(|e| e.into_inner()).get(&ix).map(|(s, _)| *s).unwrap_or(&[]),
     }
 }
@@ -130,6 +130,7 @@ pub fn language_id(lang: LanguageId) -> &'static str {
         Markdown => "markdown",
         Shell => "shellscript",
         PowerShell => "powershell",
+        Http => "http",
         PlainText => "plaintext",
         Plugin(ix) => PLUGIN_SERVERS.read().unwrap_or_else(|e| e.into_inner()).get(&ix).map(|(_, id)| *id).unwrap_or("plaintext"),
     }

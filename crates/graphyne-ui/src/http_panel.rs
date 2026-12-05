@@ -267,7 +267,7 @@ impl HttpPanel {
                 for (k, v) in &r.headers {
                     t.push_str(&format!("\n{k}: {v}"));
                 }
-                (t, LanguageId::PlainText)
+                (t, LanguageId::Http)
             }
             (Tab::Request, _, Some(p)) => {
                 let mut t = format!("{} {}", p.method, p.url);
@@ -278,7 +278,7 @@ impl HttpPanel {
                     t.push_str("\n\n");
                     t.push_str(&String::from_utf8_lossy(b));
                 }
-                (t, LanguageId::PlainText)
+                (t, LanguageId::Http)
             }
             _ => (String::new(), LanguageId::PlainText),
         };

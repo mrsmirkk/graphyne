@@ -15,6 +15,8 @@ use tree_sitter::{InputEdit, Language, Node, Parser, Point, Query, QueryCursor, 
 
 pub use tree_sitter::Tree;
 
+pub mod http;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HighlightKind {
     Plain,
@@ -203,6 +205,22 @@ pub fn load_plugin_grammar(id: LanguageId, library: &std::path::Path, symbol: &s
 
 pub fn supports(id: LanguageId) -> bool {
     config_for(id).is_some()
+}
+
+/// Has colours: a tree-sitter grammar, or `.http` (coloured line by line).
+pub fn can_highlight(id: LanguageId) -> bool {
+    id == LanguageId::Http || supports(id)
+}
+
+/// The spans of a whole text, without keeping a tree (diff views, previews, hovers).
+pub fn highlight_text(id: LanguageId, rope: &Rope) -> Vec<HighlightSpan> {
+    if id == LanguageId::Http {
+        return http::highlight(rope, 0..rope.len_bytes());
+    }
+    match parse(id, rope, None) {
+        Some(tree) => highlight(id, &tree, rope, 0..rope.len_bytes()),
+        None => Vec::new(),
+    }
 }
 
 fn to_point(p: graphyne_core::TextPoint) -> Point {

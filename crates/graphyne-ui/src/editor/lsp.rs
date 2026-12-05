@@ -529,6 +529,7 @@ impl Editor {
                         detail: it.label_detail.clone().or_else(|| it.detail.clone()),
                         kind: it.kind,
                         lsp: Some(it.clone()),
+                        insert: None,
                     }
                 })
                 .collect(),
@@ -647,6 +648,9 @@ impl Editor {
         for s in self.secrets.iter().filter(|s| s.line == row && col >= s.column && col < s.column + 8) {
             out.push((Severity::Warning, format!("Secrets Guard: possible {} ({})", s.kind, s.preview)));
         }
+        for u in self.http_unknown.iter().filter(|u| u.line == row && col >= u.column && col < u.column + u.len) {
+            out.push((Severity::Warning, u.message.clone()));
+        }
         out
     }
 
@@ -763,6 +767,7 @@ impl Editor {
 
     /// Called after every typed character.
     pub(super) fn on_char_typed(&mut self, ch: char, cx: &mut Context<Self>) {
+        self.http_char_typed(ch, cx);
         let Some(client) = self.lsp.client.clone() else { return };
         let s = ch.to_string();
         if self.lsp.signature.is_some() || client.signature_triggers().contains(&s) {

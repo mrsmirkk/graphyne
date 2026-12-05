@@ -109,6 +109,125 @@ fn request_line(line: &str) -> Option<(String, String)> {
     Some((method, url.to_string()))
 }
 
+/// What a line of a `.http` file is, by the rules [`parse`] reads requests with: the editor
+/// colours lines and offers completions by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    Blank,
+    /// `### Name`: a new request starts.
+    Separator,
+    /// `# …` / `// …`, maybe a directive (`# @name create`).
+    Comment,
+    /// `@name = value`
+    Variable,
+    /// `GET {{host}}/users HTTP/1.1`
+    Request,
+    /// `    ?page=1` / `    &size=10` right under the request line.
+    Query,
+    Header,
+    /// A line of the body; `json` when the body is JSON (by its Content-Type, or because it
+    /// starts with `{` or `[`).
+    Body { json: bool },
+    /// `< ./data.json`: the body comes from that file.
+    BodyFile,
+    /// `> {% … %}`, `>> file`, `<> response.json` and what follows them: Graphyne doesn't
+    /// run response handlers.
+    Handler,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stage {
+    #[default]
+    Before,
+    Headers,
+    Body,
+    Handler,
+}
+
+/// Tells the lines of a `.http` file apart, one after another, from the start of the file or
+/// from any `###` line.
+#[derive(Clone, Debug, Default)]
+pub struct Classifier {
+    stage: Stage,
+    /// Right after the request line: indented `?` / `&` lines still belong to its URL.
+    query: bool,
+    json: bool,
+    body_started: bool,
+}
+
+impl Classifier {
+    pub fn next(&mut self, line: &str) -> LineKind {
+        let t = line.trim();
+        if line.trim_start().starts_with("###") {
+            *self = Self::default();
+            return LineKind::Separator;
+        }
+        match self.stage {
+            Stage::Before => {
+                if t.is_empty() {
+                    LineKind::Blank
+                } else if is_comment(line) {
+                    LineKind::Comment
+                } else if variable_line(line).is_some() {
+                    LineKind::Variable
+                } else {
+                    *self = Self { stage: Stage::Headers, query: true, ..Self::default() };
+                    LineKind::Request
+                }
+            }
+            Stage::Headers => {
+                let query = std::mem::take(&mut self.query);
+                if query && (line.starts_with(' ') || line.starts_with('\t')) && matches!(t.chars().next(), Some('?' | '&')) {
+                    self.query = true;
+                    LineKind::Query
+                } else if t.is_empty() {
+                    self.stage = Stage::Body;
+                    LineKind::Blank
+                } else if is_comment(line) {
+                    LineKind::Comment
+                } else {
+                    if let Some((k, v)) = t.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-type")
+                    {
+                        self.json = v.to_ascii_lowercase().contains("json");
+                    }
+                    LineKind::Header
+                }
+            }
+            Stage::Body => {
+                if line.starts_with('>') || line.starts_with("<>") {
+                    self.stage = Stage::Handler;
+                    LineKind::Handler
+                } else if line.starts_with("< ") {
+                    LineKind::BodyFile
+                } else if t.is_empty() {
+                    LineKind::Blank
+                } else {
+                    if !self.body_started && (t.starts_with('{') || t.starts_with('[')) {
+                        self.json = true;
+                    }
+                    self.body_started = true;
+                    LineKind::Body { json: self.json }
+                }
+            }
+            Stage::Handler if t.is_empty() => LineKind::Blank,
+            Stage::Handler => LineKind::Handler,
+        }
+    }
+}
+
+/// The `{{…}}` in a line: byte ranges of the whole `{{name}}`, and the name.
+pub fn variable_uses(line: &str) -> Vec<(Range<usize>, &str)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(open) = line[from..].find("{{").map(|i| from + i) {
+        let Some(close) = line[open + 2..].find("}}").map(|i| open + 2 + i) else { break };
+        out.push((open..close + 2, line[open + 2..close].trim()));
+        from = close + 2;
+    }
+    out
+}
+
 /// The requests of a `.http` file.
 pub fn parse(text: &str) -> HttpFile {
     let lines: Vec<&str> = text.lines().collect();
@@ -242,6 +361,24 @@ impl Environments {
     fn get(&self, env: Option<&str>, name: &str) -> Option<&str> {
         env.and_then(|e| self.values.get(e)?.get(name)).or_else(|| self.values.get("$shared")?.get(name)).map(String::as_str)
     }
+
+    /// Every variable of every environment, sorted, with the environments that have it
+    /// (`$shared` for the ones every environment has).
+    pub fn variables(&self) -> Vec<(String, Vec<String>)> {
+        let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        let mut envs: Vec<&String> = self.values.keys().collect();
+        envs.sort();
+        for env in envs {
+            for name in self.values[env].keys() {
+                out.entry(name.clone()).or_default().push(env.clone());
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    fn defines(&self, name: &str) -> bool {
+        self.values.values().any(|vars| vars.contains_key(name))
+    }
 }
 
 /// A random 64-bit number (std's hasher keys are random per instance).
@@ -343,6 +480,183 @@ impl Variables<'_> {
         }
         out.push_str(rest);
         Ok(out)
+    }
+}
+
+/// The variables Graphyne makes up when a request is sent, with what they are.
+pub const DYNAMIC_VARIABLES: &[(&str, &str)] = &[
+    ("$uuid", "a random UUID"),
+    ("$timestamp", "Unix time in seconds"),
+    ("$isoTimestamp", "the time, ISO 8601 (UTC)"),
+    ("$randomInt", "a random number, 0–999"),
+    ("$env.", "a variable of the system: $env.NAME"),
+];
+
+fn is_dynamic(name: &str) -> bool {
+    matches!(name, "$uuid" | "$random.uuid" | "$guid" | "$timestamp" | "$isoTimestamp" | "$randomInt")
+        || name.strip_prefix("$env.").is_some_and(|v| !v.is_empty())
+        || name.strip_prefix("$processEnv").is_some_and(|v| !v.trim().is_empty())
+}
+
+/// A `{{name}}` that nothing defines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownVariable {
+    pub line: usize,
+    /// Of the `{{`, in chars.
+    pub column: usize,
+    /// Of the whole `{{name}}`, in chars.
+    pub len: usize,
+    pub message: String,
+}
+
+/// What the editor shows of a `.http` file besides its colours.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Insight {
+    /// The request lines (for ▶).
+    pub requests: Vec<usize>,
+    /// What `{{` can be followed by: (name, where it comes from).
+    pub variables: Vec<(String, String)>,
+    pub unknown: Vec<UnknownVariable>,
+}
+
+/// The requests, the variables there are and the uses of ones there aren't. A variable that
+/// only some environments have isn't "unknown": sending says so if the chosen one lacks it.
+pub fn insight(text: &str, environments: &Environments) -> Insight {
+    let file = parse(text);
+    let mut variables: Vec<(String, String)> = Vec::new();
+    for (name, value) in &file.variables {
+        variables.retain(|(n, _)| n != name);
+        variables.push((name.clone(), format!("= {value}")));
+    }
+    for (name, envs) in environments.variables() {
+        if variables.iter().any(|(n, _)| *n == name) {
+            continue;
+        }
+        let from = if envs.iter().any(|e| e == "$shared") { "every environment".to_string() } else { envs.join(", ") };
+        variables.push((name, from));
+    }
+    variables.extend(DYNAMIC_VARIABLES.iter().map(|(n, d)| (n.to_string(), d.to_string())));
+
+    let mut unknown = Vec::new();
+    let mut classifier = Classifier::default();
+    for (i, line) in text.lines().enumerate() {
+        let kind = classifier.next(line);
+        if matches!(kind, LineKind::Blank | LineKind::Separator | LineKind::Comment | LineKind::Handler) {
+            continue;
+        }
+        for (range, name) in variable_uses(line) {
+            // `{{}}`: being typed (the auto-pairs make it).
+            if name.is_empty() {
+                continue;
+            }
+            let known =if name.starts_with('$') { is_dynamic(name) } else { file.variables.iter().any(|(n, _)| n == name) || environments.defines(name) };
+            if known {
+                continue;
+            }
+            let message = if name.starts_with('$') {
+                format!("Unknown variable {{{{{name}}}}}: Graphyne makes up $uuid, $timestamp, $isoTimestamp, $randomInt and $env.NAME")
+            } else if environments.dir.is_some() {
+                format!("Unknown variable {{{{{name}}}}}: it isn't in this file or in any environment")
+            } else {
+                format!("Unknown variable {{{{{name}}}}}: add @{name} = … to the file, or an environment file ({ENV_FILE})")
+            };
+            unknown.push(UnknownVariable {
+                line: i,
+                column: line[..range.start].chars().count(),
+                len: line[range].chars().count(),
+                message,
+            });
+        }
+    }
+    Insight { requests: file.requests.iter().map(|r| r.line).collect(), variables, unknown }
+}
+
+/// Headers offered when one is typed.
+pub const HEADER_NAMES: &[&str] = &[
+    "Accept",
+    "Accept-Encoding",
+    "Accept-Language",
+    "Authorization",
+    "Cache-Control",
+    "Connection",
+    "Content-Type",
+    "Cookie",
+    "If-Match",
+    "If-Modified-Since",
+    "If-None-Match",
+    "Origin",
+    "Prefer",
+    "Range",
+    "Referer",
+    "User-Agent",
+    "X-Api-Key",
+    "X-Requested-With",
+];
+
+/// Values offered for a header (none for most).
+pub fn header_values(header: &str) -> &'static [&'static str] {
+    const TYPES: &[&str] = &[
+        "application/json",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data; boundary=boundary",
+        "text/plain",
+        "text/html",
+        "application/xml",
+        "text/csv",
+        "application/octet-stream",
+    ];
+    match header.to_ascii_lowercase().as_str() {
+        "content-type" => TYPES,
+        "accept" => &["application/json", "*/*", "text/html", "application/xml", "text/plain"],
+        "authorization" => &["Bearer ", "Basic "],
+        "accept-encoding" => &["gzip, deflate, br", "gzip", "identity"],
+        "cache-control" => &["no-cache", "no-store", "max-age=0"],
+        "connection" => &["keep-alive", "close"],
+        _ => &[],
+    }
+}
+
+pub fn methods() -> &'static [&'static str] {
+    METHODS
+}
+
+/// What the caret is in the middle of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Completing {
+    /// A name after `{{`.
+    Variable,
+    /// The method at the start of a request line.
+    Method,
+    HeaderName,
+    /// The value of this header.
+    HeaderValue(String),
+}
+
+/// What to offer at the caret, from its line's kind and the text before it on that line, and
+/// where the word being completed starts (a byte offset into `before`).
+pub fn completing(kind: LineKind, before: &str) -> Option<(Completing, usize)> {
+    if matches!(kind, LineKind::Separator | LineKind::Comment | LineKind::Handler) {
+        return None;
+    }
+    if let Some(open) = before.rfind("{{") {
+        let name = &before[open + 2..];
+        if !name.contains("}}") && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '$')) {
+            return Some((Completing::Variable, open + 2));
+        }
+    }
+    let start = before.len() - before.trim_start().len();
+    let word = &before[start..];
+    match kind {
+        LineKind::Request if word.chars().all(|c| c.is_ascii_alphabetic()) => Some((Completing::Method, start)),
+        LineKind::Header => match word.split_once(':') {
+            None if word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => Some((Completing::HeaderName, start)),
+            None => None,
+            Some((name, value)) => {
+                let lead = value.len() - value.trim_start().len();
+                Some((Completing::HeaderValue(name.trim().to_string()), start + name.len() + 1 + lead))
+            }
+        },
+        _ => None,
     }
 }
 
@@ -749,6 +1063,62 @@ Content-Type: text/plain
         assert_eq!(f.at_line(0), None);
         assert_eq!(parse("GET http://a/
 ").at_line(0).map(|r| r.url.as_str()), Some("http://a/"), "no ### at all");
+    }
+
+    #[test]
+    fn tells_lines_apart_as_the_parser_reads_them() {
+        use LineKind::*;
+        let mut c = Classifier::default();
+        let kinds: Vec<LineKind> = FILE.lines().map(|l| c.next(l)).collect();
+        #[rustfmt::skip]
+        assert_eq!(kinds, [
+            Variable, Variable, Blank,
+            Separator, Request, Query, Query, Header, Comment, Header, Blank,
+            Separator, Comment, Request, Header, Blank,
+            Body { json: true }, Body { json: true }, Body { json: true }, Body { json: true }, Blank,
+            Handler, Blank,
+            Separator, Request, Blank,
+            Separator, Request, Header, Blank, BodyFile,
+        ]);
+        // The request lines are the ones the parser found.
+        let lines: Vec<usize> = kinds.iter().enumerate().filter(|(_, k)| **k == Request).map(|(i, _)| i).collect();
+        assert_eq!(lines, parse(FILE).requests.iter().map(|r| r.line).collect::<Vec<_>>());
+        // A body that starts with `[` is JSON without a Content-Type; a text one isn't.
+        let mut c = Classifier::default();
+        let kinds: Vec<LineKind> = "POST http://a/\n\n[1, 2]\n### \nPOST http://a/\n\nname=Ann".lines().map(|l| c.next(l)).collect();
+        assert_eq!(kinds[2], Body { json: true });
+        assert_eq!(kinds[6], Body { json: false });
+    }
+
+    #[test]
+    fn finds_unknown_variables() {
+        let envs = Environments { dir: Some(PathBuf::from("x")), names: vec!["dev".into()], values: HashMap::from([("dev".to_string(), HashMap::from([("port".to_string(), "1".to_string())]))]) };
+        let text = "@host = localhost:{{port}}\n### One\nGET {{host}}/{{nope}}?id={{$uuid}}&t={{$bad}}\n# {{in a comment}}\nX-Env: {{$env.HOME}}\n";
+        let insight = insight(text, &envs);
+        assert_eq!(insight.requests, [2]);
+        let unknown: Vec<(usize, usize, usize)> = insight.unknown.iter().map(|u| (u.line, u.column, u.len)).collect();
+        assert_eq!(unknown, [(2, 13, 8), (2, 37, 8)], "{:?}", insight.unknown);
+        assert!(insight.unknown[0].message.contains("{{nope}}") && insight.unknown[0].message.contains("any environment"));
+        // Completion: the file's variables first (with their value), then the environments'.
+        assert_eq!(insight.variables[0], ("host".to_string(), "= localhost:{{port}}".to_string()));
+        assert_eq!(insight.variables[1], ("port".to_string(), "dev".to_string()));
+        assert!(insight.variables.iter().any(|(n, _)| n == "$uuid"));
+        // Without an environment file the message says where to add one.
+        assert!(super::insight("GET {{a}}", &Environments::default()).unknown[0].message.contains(ENV_FILE));
+    }
+
+    #[test]
+    fn knows_what_the_caret_is_completing() {
+        use Completing::*;
+        assert_eq!(completing(LineKind::Header, "Authorization: Bearer {{to"), Some((Variable, 24)));
+        assert_eq!(completing(LineKind::Body { json: true }, "  \"id\": \"{{"), Some((Variable, 11)));
+        assert_eq!(completing(LineKind::Body { json: true }, "  \"id\": \"{{x}} "), None);
+        assert_eq!(completing(LineKind::Request, "PO"), Some((Method, 0)));
+        assert_eq!(completing(LineKind::Request, "POST http"), None);
+        assert_eq!(completing(LineKind::Header, "Content-Ty"), Some((HeaderName, 0)));
+        assert_eq!(completing(LineKind::Header, "Content-Type: app"), Some((HeaderValue("Content-Type".into()), 14)));
+        assert_eq!(completing(LineKind::Comment, "# {{"), None);
+        assert_eq!(header_values("content-type")[0], "application/json");
     }
 
     #[test]

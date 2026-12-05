@@ -224,7 +224,7 @@ fn fence_language(word: &str) -> Option<LanguageId> {
         other => other,
     };
     let id = LanguageId::from_path(Path::new(&format!("x.{ext}")));
-    (id != LanguageId::PlainText && graphyne_syntax::supports(id)).then_some(id)
+    (id != LanguageId::PlainText && graphyne_syntax::can_highlight(id)).then_some(id)
 }
 
 fn highlight_code(blocks: &[Block], out: &mut CodeColors) {
@@ -233,10 +233,8 @@ fn highlight_code(blocks: &[Block], out: &mut CodeColors) {
             Block::Code { lang, text, line } if text.len() < 200_000 => {
                 let Some(id) = fence_language(lang) else { continue };
                 let rope = ropey::Rope::from_str(text);
-                if let Some(tree) = graphyne_syntax::parse(id, &rope, None) {
-                    let spans = graphyne_syntax::highlight(id, &tree, &rope, 0..text.len());
-                    out.insert(*line, spans.into_iter().map(|s| (s.range, s.kind)).collect());
-                }
+                let spans = graphyne_syntax::highlight_text(id, &rope);
+                out.insert(*line, spans.into_iter().map(|s| (s.range, s.kind)).collect());
             }
             Block::Quote { blocks, .. } => highlight_code(blocks, out),
             Block::List { items, .. } => {
