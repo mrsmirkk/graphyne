@@ -31,8 +31,14 @@ pub fn git_exe() -> Option<PathBuf> {
 
 /// Run git in `root`; stdout when it succeeds, git's own message (cleaned up) when not.
 fn run(root: &Path, args: &[&str], input: Option<Vec<u8>>) -> Result<String> {
+    run_with(root, args, input, &[])
+}
+
+/// [`run`] with more environment variables.
+fn run_with(root: &Path, args: &[&str], input: Option<Vec<u8>>, env: &[(&str, &str)]) -> Result<String> {
     let git = git_exe().ok_or_else(|| anyhow!(NO_GIT))?;
     let mut cmd = graphyne_core::toolchain::hidden_command(&git.to_string_lossy());
+    cmd.envs(env.iter().copied());
     cmd.current_dir(root)
         .args(args)
         // Never wait for an answer nobody can type: fail instead (the credential manager's
@@ -239,7 +245,10 @@ pub fn continue_merge(root: &Path, kind: MergeKind, message: Option<&str>, files
             Ok("Merge committed".into())
         }
         MergeKind::Rebase => match run(root, &["rebase", "--continue"], None) {
-            Ok(_) => Ok("Rebase continued".into()),
+            Ok(_) => {
+                forget_rebase_files(root);
+                Ok("Rebase continued".into())
+            }
             // Nothing of this commit is left once resolved: git wants it skipped.
             Err(e) if e.to_string().contains("No changes") || e.to_string().contains("nothing to commit") => {
                 run(root, &["rebase", "--skip"], None).map_err(stopped_again)?;
@@ -261,7 +270,20 @@ pub fn abort_merge(root: &Path, kind: MergeKind) -> Result<String> {
         MergeKind::Revert => "revert",
     };
     run(root, &[cmd, "--abort"], None)?;
+    if kind == MergeKind::Rebase {
+        forget_rebase_files(root);
+    }
     Ok(format!("{} aborted", kind.noun()))
+}
+
+/// The to-do list and messages [`interactive_rebase`] left for a rebase that stopped half way,
+/// once that rebase is over.
+fn forget_rebase_files(root: &Path) {
+    if crate::merge::merge_info(root).is_none()
+        && let Ok(dir) = run(root, &["rev-parse", "--absolute-git-dir"], None)
+    {
+        let _ = std::fs::remove_dir_all(Path::new(dir.trim()).join("graphyne-rebase"));
+    }
 }
 
 /// Copy a commit onto the current branch (`git cherry-pick`). Conflicts stop it like a merge
@@ -473,6 +495,181 @@ pub fn delete_tag(root: &Path, name: &str) -> Result<String> {
 pub fn push_tag(root: &Path, remote: &str, name: &str) -> Result<String> {
     run(root, &["push", remote, &format!("refs/tags/{name}")], None)?;
     Ok(format!("Pushed tag {name} to {remote}"))
+}
+
+/// What happens to a commit when history is rewritten (`git rebase -i`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebaseAction {
+    /// Keep it as it is.
+    Pick,
+    /// Keep it with a new message.
+    Reword,
+    /// Join it into the commit before it, keeping both messages.
+    Squash,
+    /// Join it into the commit before it, keeping only that one's message.
+    Fixup,
+    /// Leave it out.
+    Drop,
+}
+
+impl RebaseAction {
+    pub const ALL: [RebaseAction; 5] = [RebaseAction::Pick, RebaseAction::Reword, RebaseAction::Squash, RebaseAction::Fixup, RebaseAction::Drop];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RebaseAction::Pick => "Pick",
+            RebaseAction::Reword => "Reword",
+            RebaseAction::Squash => "Squash",
+            RebaseAction::Fixup => "Fixup",
+            RebaseAction::Drop => "Drop",
+        }
+    }
+}
+
+/// A commit that can be rewritten, with its whole message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RebaseCommit {
+    pub entry: LogEntry,
+    pub message: String,
+}
+
+/// The commits from one up to HEAD, as [`interactive_rebase`] takes them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RebaseRange {
+    /// The commit they go back onto (the oldest one's parent); `None` when the oldest is the
+    /// repository's first commit.
+    pub base: Option<String>,
+    /// Oldest first.
+    pub commits: Vec<RebaseCommit>,
+    /// The branch being rewritten.
+    pub branch: String,
+    /// Remote branches that have some of these commits already ("origin/main").
+    pub pushed_to: Vec<String>,
+}
+
+/// More than this is a job for the terminal.
+const MAX_REBASE: usize = 300;
+
+/// The commits from `from` up to HEAD (oldest first), if they can be rewritten: HEAD is on a
+/// branch, `from` is in its history, nothing between them is a merge, and no merge or rebase
+/// is stopped half way.
+pub fn rebase_range(root: &Path, from: &str) -> Result<RebaseRange> {
+    if let Some(info) = crate::merge::merge_info(root) {
+        return Err(anyhow!("Finish or abort the {} in progress first", info.kind.noun().to_lowercase()));
+    }
+    let branch = run(root, &["symbolic-ref", "--short", "-q", "HEAD"], None)
+        .map(|b| b.trim().to_string())
+        .ok()
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| anyhow!("HEAD is detached: switch to a branch to rewrite its history"))?;
+    let from = run(root, &["rev-parse", "--verify", "--quiet", &format!("{from}^{{commit}}")], None).map_err(|_| anyhow!("No commit {from}"))?.trim().to_string();
+    let short = &from[..7.min(from.len())];
+    if run(root, &["merge-base", "--is-ancestor", &from, "HEAD"], None).is_err() {
+        return Err(anyhow!("{short} isn't in the history of {branch}: switch to its branch to rewrite it"));
+    }
+    let base = run(root, &["rev-parse", "--verify", "--quiet", &format!("{from}^")], None).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let range = match &base {
+        Some(b) => format!("{b}..HEAD"),
+        None => "HEAD".into(),
+    };
+    if run(root, &["rev-list", "--count", "--merges", &range], None)?.trim() != "0" {
+        return Err(anyhow!("There are merge commits after {short}: Graphyne rewrites straight histories only"));
+    }
+    let out = run(root, &["log", "--reverse", "--format=%x1e%H%x1f%h%x1f%s%x1f%an%x1f%ct%x1f%B", &range, "--"], None)?;
+    let commits: Vec<RebaseCommit> = out
+        .split('\u{1e}')
+        .filter_map(|record| {
+            let mut p = record.splitn(6, '\u{1f}');
+            let id = p.next()?.trim().to_string();
+            let entry = LogEntry { id, short_id: p.next()?.to_string(), summary: p.next()?.to_string(), author: p.next()?.to_string(), time: p.next()?.trim().parse().unwrap_or(0) };
+            Some(RebaseCommit { entry, message: p.next().unwrap_or_default().trim_end().to_string() })
+        })
+        .collect();
+    if commits.len() > MAX_REBASE {
+        return Err(anyhow!("{} commits from {short} to HEAD: rewrite fewer at a time (at most {MAX_REBASE})", commits.len()));
+    }
+    // A remote branch with the oldest one has the ones before it too: that's enough to know.
+    let pushed_to = run(root, &["for-each-ref", "--contains", &from, "--format=%(refname)", "refs/remotes"], None)
+        .map(|o| o.lines().filter_map(|l| l.trim().strip_prefix("refs/remotes/")).filter(|r| !r.ends_with("/HEAD")).map(str::to_string).collect())
+        .unwrap_or_default();
+    Ok(RebaseRange { base, commits, branch, pushed_to })
+}
+
+/// One line of the new history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RebaseStep {
+    pub id: String,
+    pub action: RebaseAction,
+    /// The new whole message of a Reword.
+    pub message: String,
+}
+
+/// Rewrite the commits after `base` (`None`: from the first one) as `steps` say, in their
+/// order (oldest first): `git rebase -i` with this to-do list instead of an editor. Local
+/// changes are put away and back (`--autostash`). Conflicts stop it like a rebase does (the
+/// Git tab's banner: resolve, then Continue or Abort).
+pub fn interactive_rebase(root: &Path, base: Option<&str>, steps: &[RebaseStep]) -> Result<String> {
+    use RebaseAction::*;
+    let short = |id: &str| id.chars().take(7).collect::<String>();
+    match steps.iter().find(|s| s.action != Drop) {
+        None => return Err(anyhow!("Every commit would be dropped: keep at least one")),
+        Some(s) if matches!(s.action, Squash | Fixup) => return Err(anyhow!("{} can't be squashed: no kept commit comes before it", short(&s.id))),
+        _ => {}
+    }
+    if let Some(s) = steps.iter().find(|s| s.action == Reword && s.message.trim().is_empty()) {
+        return Err(anyhow!("The new message of {} is empty", short(&s.id)));
+    }
+    let git_dir = PathBuf::from(run(root, &["rev-parse", "--absolute-git-dir"], None)?.trim());
+    // The messages stay until the rebase is over: one stopped on conflicts still needs them.
+    let work = git_dir.join("graphyne-rebase");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| anyhow!("Couldn't write {}: {e}", work.display()))?;
+    // For git's sh: forward slashes, single quotes.
+    let quoted = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\\', "/").replace('\'', r"'\''"));
+    let mut todo = String::new();
+    for (i, s) in steps.iter().enumerate() {
+        let command = match s.action {
+            Pick | Reword => "pick",
+            Squash => "squash",
+            Fixup => "fixup",
+            Drop => "drop",
+        };
+        todo.push_str(&format!("{command} {}\n", s.id));
+        if s.action == Reword {
+            let file = work.join(format!("message-{i}.txt"));
+            std::fs::write(&file, format!("{}\n", s.message.trim())).map_err(|e| anyhow!("Couldn't write {}: {e}", file.display()))?;
+            todo.push_str(&format!("exec git commit --amend --allow-empty --no-verify --quiet -F {}\n", quoted(&file)));
+        }
+    }
+    let todo_file = work.join("todo");
+    std::fs::write(&todo_file, &todo).map_err(|e| anyhow!("Couldn't write {}: {e}", todo_file.display()))?;
+    let editor = format!("cp {}", quoted(&todo_file));
+    let mut args = vec!["rebase", "--interactive", "--autostash"];
+    args.push(base.unwrap_or("--root"));
+    match run_with(root, &args, None, &[("GIT_SEQUENCE_EDITOR", &editor)]) {
+        Ok(_) => {
+            let _ = std::fs::remove_dir_all(&work);
+            let count = |a: &[RebaseAction]| steps.iter().filter(|s| a.contains(&s.action)).count();
+            let done: Vec<String> = [(count(&[Squash, Fixup]), "squashed"), (count(&[Reword]), "reworded"), (count(&[Drop]), "dropped")]
+                .into_iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, what)| format!("{n} {what}"))
+                .collect();
+            Ok(if done.is_empty() { "History rewritten".into() } else { format!("History rewritten: {}", done.join(", ")) })
+        }
+        Err(e) if crate::merge::merge_info(root).is_some() => {
+            let conflicts = crate::status(root).map(|s| s.iter().any(|c| c.kind == ChangeKind::Conflicted)).unwrap_or(false);
+            if conflicts {
+                Err(anyhow!("The rebase stopped on conflicts: resolve the files marked C in the Git tab, then Continue (or Abort to go back)"))
+            } else {
+                Err(anyhow!("The rebase stopped: {e}. Continue or Abort it in the Git tab"))
+            }
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&work);
+            Err(e)
+        }
+    }
 }
 
 /// A file a commit changed.
@@ -829,6 +1026,120 @@ filename a.txt
         assert_eq!(delete_tag(&work, "v1.0").unwrap(), "Deleted tag v1.0");
         assert!(delete_tag(&work, "v1.0").is_err());
         assert_eq!(crate::log(&work, 10).unwrap().iter().find(|c| c.id == first).unwrap().tags, ["release-1"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Interactive rebase: squash, reword, reorder, fixup, drop, from the first commit, with
+    /// local changes, and one that stops on a conflict.
+    #[test]
+    fn rewrite_history() {
+        if git_exe().is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("graphyne-git-rebase-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (work, remote) = (dir.join("work"), dir.join("remote.git"));
+        std::fs::create_dir_all(&work).unwrap();
+        let git = |at: &Path, args: &[&str]| run(at, args, None).unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+        git(&dir, &["init", "-q", "--bare", "remote.git"]);
+        git(&work, &["init", "-q", "-b", "main"]);
+        git(&work, &["config", "user.name", "Test"]);
+        git(&work, &["config", "user.email", "test@example.com"]);
+        git(&work, &["config", "core.autocrlf", "false"]);
+        git(&work, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        let mut ids = Vec::new();
+        for (file, message) in [("a.txt", "First"), ("b.txt", "Second"), ("c.txt", "Third"), ("d.txt", "Fourth"), ("e.txt", "Fifth\n\nWith a body")] {
+            std::fs::write(work.join(file), format!("{file}\n")).unwrap();
+            crate::commit_paths(&work, &[file.into()], message).unwrap();
+            ids.push(git(&work, &["rev-parse", "HEAD"]).trim().to_string());
+            if file == "c.txt" {
+                git(&work, &["push", "-q", "origin", "main"]);
+            }
+        }
+        // The branch only: the History log has origin/main too.
+        let summaries = || git(&work, &["log", "--format=%s", "HEAD"]).lines().map(str::to_string).collect::<Vec<_>>();
+        let head_ids = || git(&work, &["log", "--format=%H", "HEAD"]).lines().map(str::to_string).collect::<Vec<_>>();
+        let step = |id: &str, action: RebaseAction, message: &str| RebaseStep { id: id.to_string(), action, message: message.to_string() };
+
+        // Second up to HEAD: four commits, the first two of them pushed.
+        let range = rebase_range(&work, &ids[1]).unwrap();
+        assert_eq!(range.base.as_deref(), Some(ids[0].as_str()));
+        assert_eq!(range.branch, "main");
+        assert_eq!(range.commits.iter().map(|c| c.entry.summary.as_str()).collect::<Vec<_>>(), ["Second", "Third", "Fourth", "Fifth"]);
+        assert_eq!(range.commits[3].message, "Fifth\n\nWith a body");
+        assert_eq!(range.pushed_to, ["origin/main"]);
+        assert!(rebase_range(&work, &ids[3]).unwrap().pushed_to.is_empty());
+
+        // Nothing that git would refuse half way gets to it.
+        use RebaseAction::*;
+        assert!(interactive_rebase(&work, Some(&ids[0]), &[step(&ids[1], Squash, ""), step(&ids[2], Pick, "")]).is_err());
+        assert!(interactive_rebase(&work, Some(&ids[0]), &[step(&ids[1], Drop, ""), step(&ids[2], Fixup, "")]).is_err());
+        assert!(interactive_rebase(&work, Some(&ids[0]), &[step(&ids[1], Drop, "")]).is_err());
+        assert!(interactive_rebase(&work, Some(&ids[0]), &[step(&ids[1], Reword, "  ")]).is_err());
+        assert_eq!(summaries().len(), 5, "nothing changed");
+
+        // Local changes are put away and come back.
+        std::fs::write(work.join("a.txt"), "a.txt\nlocal\n").unwrap();
+        // Third joins Second; Fifth gets a new message and goes before Fourth.
+        let done = interactive_rebase(
+            &work,
+            range.base.as_deref(),
+            &[step(&ids[1], Pick, ""), step(&ids[2], Squash, ""), step(&ids[4], Reword, "Fifth, renamed\n\nA new body"), step(&ids[3], Pick, "")],
+        )
+        .unwrap();
+        assert_eq!(done, "History rewritten: 1 squashed, 1 reworded");
+        assert_eq!(summaries(), ["Fourth", "Fifth, renamed", "Second", "First"]);
+        assert_eq!(crate::head_message(&work).unwrap(), "Fourth");
+        let log = head_ids();
+        assert_eq!(commit_details(&work, &log[1]).unwrap().message, "Fifth, renamed\n\nA new body");
+        let squashed = commit_details(&work, &log[2]).unwrap();
+        assert!(squashed.message.contains("Second") && squashed.message.contains("Third") && !squashed.message.contains('#'), "{}", squashed.message);
+        assert_eq!(squashed.files.len(), 2);
+        assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "a.txt\nlocal\n");
+        let git_dir = work.join(".git");
+        assert!(!git_dir.join("graphyne-rebase").exists());
+
+        // Fourth folds into Fifth (its message goes), Second is dropped.
+        let log = head_ids();
+        let range = rebase_range(&work, &log[2]).unwrap();
+        let done = interactive_rebase(&work, range.base.as_deref(), &[step(&log[2], Drop, ""), step(&log[1], Pick, ""), step(&log[0], Fixup, "")]).unwrap();
+        assert_eq!(done, "History rewritten: 1 squashed, 1 dropped");
+        assert_eq!(summaries(), ["Fifth, renamed", "First"]);
+        assert!(!work.join("b.txt").exists() && work.join("d.txt").exists());
+
+        // From the very first commit.
+        let range = rebase_range(&work, &ids[0]).unwrap();
+        assert_eq!((range.base.clone(), range.commits.len()), (None, 2));
+        let first = range.commits[0].entry.id.clone();
+        interactive_rebase(&work, None, &[step(&first, Reword, "Start"), step(&range.commits[1].entry.id, Pick, "")]).unwrap();
+        assert_eq!(summaries(), ["Fifth, renamed", "Start"]);
+
+        // Two commits that change the same line, swapped: it stops on the conflict.
+        git(&work, &["checkout", "-q", "--", "a.txt"]);
+        for text in ["one\n", "two\n"] {
+            std::fs::write(work.join("a.txt"), text).unwrap();
+            crate::commit_paths(&work, &["a.txt".into()], text.trim()).unwrap();
+        }
+        let log = head_ids();
+        let err = interactive_rebase(&work, Some(&log[2]), &[step(&log[0], Pick, ""), step(&log[1], Pick, "")]).unwrap_err().to_string();
+        assert!(err.contains("conflicts"), "{err}");
+        assert!(rebase_range(&work, &log[1]).is_err(), "not while a rebase is stopped");
+        assert!(git_dir.join("graphyne-rebase").exists(), "kept while the rebase is stopped");
+        abort_merge(&work, MergeKind::Rebase).unwrap();
+        assert!(!git_dir.join("graphyne-rebase").exists(), "gone with the rebase");
+        assert_eq!(summaries(), ["two", "one", "Fifth, renamed", "Start"]);
+
+        // Merges in between, a commit from another branch, a detached HEAD.
+        git(&work, &["switch", "-q", "-c", "side", "HEAD~1"]);
+        std::fs::write(work.join("side.txt"), "side\n").unwrap();
+        crate::commit_paths(&work, &["side.txt".into()], "Side").unwrap();
+        let side = git(&work, &["rev-parse", "HEAD"]).trim().to_string();
+        git(&work, &["switch", "-q", "main"]);
+        assert!(rebase_range(&work, &side).unwrap_err().to_string().contains("isn't in the history"));
+        git(&work, &["merge", "-q", "--no-ff", "side"]);
+        assert!(rebase_range(&work, &log[2]).unwrap_err().to_string().contains("merge commits"));
+        git(&work, &["switch", "-q", "--detach", "HEAD"]);
+        assert!(rebase_range(&work, &log[2]).unwrap_err().to_string().contains("detached"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -40,6 +40,8 @@ pub enum PanelEvent {
     ShowCommit(String),
     /// Run a Git command (from the History tab: tags).
     RunOp(GitOp),
+    /// History: rewrite the commits from this one up to HEAD (interactive rebase).
+    Rebase(String),
     /// A [`GitOp`] finished (the branch list may have changed).
     GitOpDone,
 }
@@ -66,6 +68,8 @@ pub enum GitOp {
     CreateTag { name: String, id: String, message: String },
     DeleteTag(String),
     PushTag(String),
+    /// Rewrite the commits after `base` (`None`: all of them) as the steps say.
+    Rebase { base: Option<String>, steps: Vec<graphyne_git::cli::RebaseStep> },
 }
 
 impl GitOp {
@@ -92,6 +96,7 @@ impl GitOp {
             GitOp::CreateTag { name, .. } => format!("Creating tag {}…", name.trim()),
             GitOp::DeleteTag(name) => format!("Deleting tag {name}…"),
             GitOp::PushTag(name) => format!("Pushing tag {name}…"),
+            GitOp::Rebase { .. } => "Rewriting history…".into(),
         }
     }
 
@@ -99,7 +104,7 @@ impl GitOp {
     fn touches_files(&self) -> bool {
         matches!(
             self,
-            GitOp::Pull | GitOp::Switch { .. } | GitOp::Rollback(_) | GitOp::ContinueMerge { .. } | GitOp::AbortMerge(_) | GitOp::Stash(_) | GitOp::ApplyStash { .. } | GitOp::CherryPick { .. }
+            GitOp::Pull | GitOp::Switch { .. } | GitOp::Rollback(_) | GitOp::ContinueMerge { .. } | GitOp::AbortMerge(_) | GitOp::Stash(_) | GitOp::ApplyStash { .. } | GitOp::CherryPick { .. } | GitOp::Rebase { .. }
         )
     }
 
@@ -781,6 +786,7 @@ impl GitPanel {
                         GitOp::CreateTag { name, id, message } => cli::create_tag(&root, &name, &id, &message),
                         GitOp::DeleteTag(name) => cli::delete_tag(&root, &name),
                         GitOp::PushTag(name) => cli::push_tag(&root, info.remote.as_deref().unwrap_or("origin"), &name),
+                        GitOp::Rebase { base, steps } => cli::interactive_rebase(&root, base.as_deref(), &steps),
                     }
                 })
                 .await;
@@ -788,7 +794,7 @@ impl GitPanel {
                 this.op = None;
                 match result {
                     Ok(msg) => {
-                        if op.needs_remote() || matches!(op, GitOp::ContinueMerge { .. } | GitOp::AbortMerge(_) | GitOp::CherryPick { .. } | GitOp::CreateTag { .. } | GitOp::DeleteTag(_)) {
+                        if op.needs_remote() || matches!(op, GitOp::ContinueMerge { .. } | GitOp::AbortMerge(_) | GitOp::CherryPick { .. } | GitOp::CreateTag { .. } | GitOp::DeleteTag(_) | GitOp::Rebase { .. }) {
                             cx.emit(PanelEvent::Notify(msg.clone(), false));
                         }
                         if matches!(op, GitOp::Stash(_)) {
@@ -2047,6 +2053,14 @@ impl HistoryPanel {
                     })),
                 ]
             }))
+            .child(item("history-rebase", "Interactive Rebase From Here…".into(), Icon::Pencil).tooltip(tooltip("Squash, reword, reorder or drop the commits from this one up to the newest", None)).on_click(cx.listener({
+                let id = cm.id.clone();
+                move |this, _, _, cx| {
+                    this.menu = None;
+                    cx.emit(PanelEvent::Rebase(id.clone()));
+                    cx.notify();
+                }
+            })))
             .child(item("history-cherry-pick", "Cherry-Pick".into(), Icon::Commit).tooltip(tooltip("Copy this commit's changes onto the current branch as a new commit", None)).on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = None;
                 cx.emit(PanelEvent::CherryPick(id.clone(), summary.clone()));

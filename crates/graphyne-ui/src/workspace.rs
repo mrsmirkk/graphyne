@@ -14,6 +14,7 @@ use crate::editor_pane::{EditorPane, PaneEvent, PaneItem};
 use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::branch_compare::{BranchCompareView, CompareEvent};
 use crate::git_log_view::{GitLogEvent, GitLogView, LogSource};
+use crate::rebase_view::{RebaseEvent, RebaseView};
 use crate::git_branches::{BranchesEvent, BranchesPopup};
 use crate::history_view::{HistoryEvent, HistoryView};
 use crate::merge_view::{MergeEvent, MergeView};
@@ -171,6 +172,8 @@ pub struct Workspace {
     compare_view: Option<(Entity<BranchCompareView>, Subscription)>,
     /// A file's, some lines' or a commit's Git history.
     git_log_view: Option<(Entity<GitLogView>, Subscription)>,
+    /// Interactive rebase from a commit in History.
+    rebase_view: Option<(Entity<RebaseView>, Subscription)>,
     /// Run configurations (.graphyne/run.json) and the one picked next to ▷ (None: the file
     /// in the editor).
     run_configs: RunConfigs,
@@ -408,6 +411,7 @@ impl Workspace {
                 this.pane().update(cx, |p, cx| p.open_compare(path, labels, left, right, window, cx));
             }
             PanelEvent::ShowCommit(id) => this.open_git_log(LogSource::Commit(id.clone()), window, cx),
+            PanelEvent::Rebase(id) => this.open_rebase(id.clone(), window, cx),
             PanelEvent::RunOp(op) => {
                 let op = op.clone();
                 this.git.update(cx, |g, cx| g.run_op(op, cx));
@@ -592,6 +596,7 @@ impl Workspace {
             history_view: None,
             compare_view: None,
             git_log_view: None,
+            rebase_view: None,
             run_configs,
             run_choice: None,
             run_form: None,
@@ -2396,6 +2401,27 @@ impl Workspace {
         });
         window.focus(&view.focus_handle(cx));
         self.git_log_view = Some((view, sub));
+        cx.notify();
+    }
+
+    /// Interactive rebase of the commits from `id` up to HEAD (Esc closes it).
+    fn open_rebase(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(info) = self.git.read(cx).info.clone() else {
+            self.notify_user("This project isn't a Git repository", false, cx);
+            return;
+        };
+        let view = cx.new(|cx| RebaseView::new(info.root.clone(), id, window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, ev, window, cx| {
+            if let RebaseEvent::Run { base, steps } = ev {
+                let op = GitOp::Rebase { base: base.clone(), steps: steps.clone() };
+                this.git.update(cx, |g, cx| g.run_op(op, cx));
+            }
+            this.rebase_view = None;
+            this.pane().read(cx).focus_active(window, cx);
+            cx.notify();
+        });
+        window.focus(&view.focus_handle(cx));
+        self.rebase_view = Some((view, sub));
         cx.notify();
     }
 
@@ -4582,6 +4608,21 @@ impl Render for Workspace {
                         .p(px(28.))
                         .bg(gpui::hsla(0., 0., 0., 0.45))
                         .child(div().size_full().rounded(px(10.)).overflow_hidden().bg(color(c::ISLAND)).border_1().border_color(color(c::POPUP_BORDER)).shadow_lg().child(view)),
+                )
+            })
+            .when_some(self.rebase_view.as_ref().map(|(v, _)| v.clone()), |d, view| {
+                d.child(
+                    div()
+                        .id("rebase-scrim")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .p(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .child(crate::rebase_view::sized(view)),
                 )
             })
             .when_some(self.compare_view.as_ref().map(|(v, _)| v.clone()), |d, view| {
