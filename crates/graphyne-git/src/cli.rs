@@ -138,13 +138,94 @@ pub fn pull(root: &Path) -> Result<String> {
 }
 
 /// `git push`; a branch without an upstream is pushed to `remote` and tracks it from then on.
+/// When the push is refused because this branch rewrote commits the upstream has (a rebase,
+/// an amend), the error is a [`RewrittenHistory`]: [`force_push`] is what's wanted then.
 pub fn push(root: &Path, upstream: bool, remote: &str) -> Result<String> {
     if upstream {
-        run(root, &["push"], None)?;
+        if let Err(e) = run(root, &["push"], None) {
+            if is_rejected_push(&e)
+                && let Some(upstream) = rewritten_upstream(root)
+            {
+                return Err(RewrittenHistory { upstream }.into());
+            }
+            return Err(e);
+        }
     } else {
         run(root, &["push", "--set-upstream", remote, "HEAD"], None)?;
     }
     Ok("Pushed".into())
+}
+
+/// A push refused because the remote branch has commits this one doesn't.
+pub fn is_rejected_push(e: &anyhow::Error) -> bool {
+    e.to_string().starts_with("Push rejected")
+}
+
+/// The push was refused because this branch rewrote commits that its upstream has.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RewrittenHistory {
+    /// "origin/main".
+    pub upstream: String,
+}
+
+impl std::fmt::Display for RewrittenHistory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Push rejected: you rewrote commits that are on {} (rebase or amend). Force Push replaces them there", self.upstream)
+    }
+}
+
+impl std::error::Error for RewrittenHistory {}
+
+/// The upstream ("origin/main") when it has commits this branch doesn't, and those are commits
+/// the branch had itself before it rewrote them: the upstream's tip is in an earlier state of
+/// the branch (its reflog). Commits someone else pushed aren't: those want a pull instead.
+pub fn rewritten_upstream(root: &Path) -> Option<String> {
+    let name = run(root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], None).ok()?.trim().to_string();
+    let tip = run(root, &["rev-parse", "--verify", "--quiet", "@{upstream}"], None).ok()?.trim().to_string();
+    if run(root, &["merge-base", "--is-ancestor", &tip, "HEAD"], None).is_ok() {
+        // The branch has all of it: a plain push works.
+        return None;
+    }
+    let branch = run(root, &["symbolic-ref", "--short", "-q", "HEAD"], None).ok()?.trim().to_string();
+    had_commit(root, &branch, &tip).then_some(name)
+}
+
+/// Whether `id` was in the history of `branch` at some point (its reflog).
+fn had_commit(root: &Path, branch: &str, id: &str) -> bool {
+    let Ok(states) = run(root, &["log", "--walk-reflogs", "--format=%H", "-n", "300", &format!("refs/heads/{branch}")], None) else { return false };
+    let mut seen = std::collections::HashSet::new();
+    states.lines().map(str::trim).filter(|s| !s.is_empty() && seen.insert(s.to_string())).any(|s| run(root, &["merge-base", "--is-ancestor", id, s], None).is_ok())
+}
+
+/// Put this branch over its upstream after its commits were rewritten. Only over commits the
+/// branch had itself (its reflog says so), and with a lease on exactly that commit
+/// (`--force-with-lease=<branch>:<id>`): when someone pushed after the last fetch, or the
+/// remote has commits this copy never took in, it's refused and nothing of theirs is lost.
+/// (Not `--force-if-includes`: that needs the remote-tracking branch's reflog, which `git gc`
+/// may have emptied, and then refuses every time.)
+pub fn force_push(root: &Path) -> Result<String> {
+    let branch = run(root, &["symbolic-ref", "--short", "-q", "HEAD"], None)
+        .map(|b| b.trim().to_string())
+        .ok()
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| anyhow!("HEAD is detached: switch to a branch to push it"))?;
+    let target = run(root, &["for-each-ref", "--format=%(upstream:remotename) %(upstream:remoteref) %(upstream:short)", &format!("refs/heads/{branch}")], None)?;
+    let mut parts = target.split_whitespace();
+    let (Some(remote), Some(remote_ref), Some(upstream)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(anyhow!("{branch} has no upstream yet: push it first"));
+    };
+    let tip = run(root, &["rev-parse", "--verify", "--quiet", "@{upstream}"], None)?.trim().to_string();
+    let ours = run(root, &["merge-base", "--is-ancestor", &tip, "HEAD"], None).is_ok() || had_commit(root, &branch, &tip);
+    if !ours {
+        return Err(anyhow!("Force push refused: {upstream} has commits this branch never had (someone else pushed them). Pull them first"));
+    }
+    match run(root, &["push", &format!("--force-with-lease={remote_ref}:{tip}"), remote, &format!("HEAD:{remote_ref}")], None) {
+        Ok(_) => Ok(format!("Force-pushed to {upstream}")),
+        Err(e) if is_rejected_push(&e) || e.to_string().contains("stale info") => {
+            Err(anyhow!("Force push refused: someone pushed to {upstream} after your last fetch. Fetch and look at their commits first"))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Switch to a local branch, or to a remote one ("origin/feature"): its local branch, made
@@ -1140,6 +1221,71 @@ filename a.txt
         assert!(rebase_range(&work, &log[2]).unwrap_err().to_string().contains("merge commits"));
         git(&work, &["switch", "-q", "--detach", "HEAD"]);
         assert!(rebase_range(&work, &log[2]).unwrap_err().to_string().contains("detached"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A push after rewriting pushed commits asks for a force push, which goes through; it
+    /// is refused over commits someone else pushed.
+    #[test]
+    fn force_push_after_rewriting() {
+        if git_exe().is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("graphyne-git-force-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |at: &Path, args: &[&str]| run(at, args, None).unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+        let (work, other, remote) = (dir.join("work"), dir.join("other"), dir.join("remote.git"));
+        git(&dir, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        git(&dir, &["clone", "-q", remote.to_str().unwrap(), "work"]);
+        for at in [&work] {
+            git(at, &["config", "user.name", "Test"]);
+            git(at, &["config", "user.email", "test@example.com"]);
+        }
+        git(&work, &["switch", "-q", "-c", "main"]);
+        for (file, message) in [("a.txt", "First"), ("b.txt", "Second")] {
+            std::fs::write(work.join(file), "x\n").unwrap();
+            crate::commit_paths(&work, &[file.into()], message).unwrap();
+        }
+        push(&work, false, "origin").unwrap();
+        assert_eq!(rewritten_upstream(&work), None, "nothing to force");
+
+        // Second gets a new message: the push asks for a force push, which goes through.
+        git(&work, &["commit", "-q", "--amend", "-m", "Second, reworded"]);
+        let err = push(&work, true, "origin").unwrap_err();
+        assert_eq!(err.downcast_ref::<RewrittenHistory>(), Some(&RewrittenHistory { upstream: "origin/main".into() }), "{err}");
+        assert_eq!(force_push(&work).unwrap(), "Force-pushed to origin/main");
+        let head = git(&work, &["rev-parse", "HEAD"]);
+        assert_eq!(git(&remote, &["rev-parse", "main"]), head);
+
+        // Without the remote-tracking branch's reflog (git gc may empty it) too.
+        git(&work, &["commit", "-q", "--amend", "-m", "Second, once more"]);
+        let _ = std::fs::remove_file(work.join(".git/logs/refs/remotes/origin/main"));
+        assert!(push(&work, true, "origin").unwrap_err().downcast_ref::<RewrittenHistory>().is_some());
+        force_push(&work).unwrap();
+        assert_eq!(git(&remote, &["rev-parse", "main"]), git(&work, &["rev-parse", "HEAD"]));
+
+        // Someone else pushes Third; this copy rewrites its last commit again without fetching.
+        git(&dir, &["clone", "-q", remote.to_str().unwrap(), "other"]);
+        git(&other, &["config", "user.name", "Other"]);
+        git(&other, &["config", "user.email", "other@example.com"]);
+        std::fs::write(other.join("c.txt"), "x\n").unwrap();
+        crate::commit_paths(&other, &["c.txt".into()], "Third").unwrap();
+        git(&other, &["push", "-q"]);
+        let theirs = git(&other, &["rev-parse", "HEAD"]);
+        git(&work, &["commit", "-q", "--amend", "-m", "Second, again"]);
+        // As far as this copy knows it rewrote its own commits, but the lease protects Third.
+        assert!(push(&work, true, "origin").unwrap_err().downcast_ref::<RewrittenHistory>().is_some());
+        let err = force_push(&work).unwrap_err().to_string();
+        assert!(err.starts_with("Force push refused"), "{err}");
+        assert_eq!(git(&remote, &["rev-parse", "main"]), theirs);
+        // Once fetched, Third is someone else's commit: pull, no force push.
+        git(&work, &["fetch", "-q"]);
+        let err = push(&work, true, "origin").unwrap_err();
+        assert!(err.downcast_ref::<RewrittenHistory>().is_none() && err.to_string().contains("Pull first"), "{err}");
+        assert_eq!(rewritten_upstream(&work), None);
+        assert!(force_push(&work).unwrap_err().to_string().starts_with("Force push refused"));
+        assert_eq!(git(&remote, &["rev-parse", "main"]), theirs);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

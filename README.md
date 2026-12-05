@@ -337,6 +337,11 @@ single portable `.exe`.
   away and back. It warns when the commits are on the remote already (a plain push is rejected
   after rewriting them). Conflicts stop it like any rebase: resolve, then Continue or Abort.
   Merges in between aren't rewritten: Graphyne says so instead.
+- **Force push**: when a push is refused because you rewrote commits that are on the remote (an
+  amend, an interactive rebase), the Git tab offers **Force Push**. It replaces them only if the
+  remote still has the commit you last fetched (`--force-with-lease`): when someone else pushed
+  in the meantime it stops, and nothing of theirs is lost. Commits someone else pushed that you
+  have fetched are never forced over: pull them first.
 - **Compare with Current**: the compare button of a branch in the branches popup. A window
   lists the commits only that branch has, the ones only the current branch has, and the files
   that differ; a file shows its two versions side by side (`↑` `↓` go through them).

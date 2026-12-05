@@ -342,7 +342,7 @@ impl Render for RebaseView {
                         .gap(px(6.))
                         .text_color(color(c::ORANGE))
                         .child(icon(Icon::Warning, 13., color(c::ORANGE)))
-                        .child(format!("Some of these commits are on {} already: after rewriting them a plain push is rejected (git push --force-with-lease replaces them there)", pushed.join(", "))),
+                        .child(format!("Some of these commits are on {} already: after rewriting them a plain push is refused, and Push offers Force Push", pushed.join(", "))),
                 )
             })
             .when(self.error.is_none(), |d| d.child(div().text_color(color(c::TEXT_DIM)).child("Oldest at the top. Squash and Fixup join a commit into the one above it. Keys: P R S F D, Alt+Up / Alt+Down to move.")));

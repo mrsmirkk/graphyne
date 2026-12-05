@@ -44,6 +44,8 @@ pub enum PanelEvent {
     Rebase(String),
     /// A [`GitOp`] finished (the branch list may have changed).
     GitOpDone,
+    /// Something in the Git tab needs an answer: show it.
+    ShowGitTab,
 }
 
 /// A Git command run in the background, one at a time.
@@ -52,6 +54,8 @@ pub enum GitOp {
     Fetch,
     Pull,
     Push,
+    /// Push over commits this branch rewrote (`--force-with-lease` on the commit it had).
+    ForcePush,
     Switch { name: String, remote: bool },
     NewBranch(String),
     DeleteBranch { name: String, force: bool },
@@ -78,6 +82,7 @@ impl GitOp {
             GitOp::Fetch => "Fetching…".into(),
             GitOp::Pull => "Pulling…".into(),
             GitOp::Push => "Pushing…".into(),
+            GitOp::ForcePush => "Force-pushing…".into(),
             GitOp::Switch { name, .. } => format!("Switching to {name}…"),
             GitOp::NewBranch(name) => format!("Creating {}…", name.trim()),
             GitOp::DeleteBranch { name, .. } => format!("Deleting {name}…"),
@@ -109,7 +114,7 @@ impl GitOp {
     }
 
     fn needs_remote(&self) -> bool {
-        matches!(self, GitOp::Fetch | GitOp::Pull | GitOp::Push | GitOp::PushTag(_))
+        matches!(self, GitOp::Fetch | GitOp::Pull | GitOp::Push | GitOp::ForcePush | GitOp::PushTag(_))
     }
 }
 
@@ -593,6 +598,9 @@ pub struct GitPanel {
     pub confirm_delete: Option<String>,
     /// Files to roll back once the user confirms.
     confirm_rollback: Option<Vec<(String, ChangeKind)>>,
+    /// The upstream ("origin/main") a push was refused by, over commits this branch rewrote:
+    /// force push?
+    confirm_force: Option<String>,
     /// Right-click menu of a changed file: its index and where.
     row_menu: Option<(usize, Point<Pixels>)>,
     /// A merge / rebase / cherry-pick / revert that stopped on conflicts.
@@ -653,6 +661,7 @@ impl GitPanel {
             op: None,
             confirm_delete: None,
             confirm_rollback: None,
+            confirm_force: None,
             row_menu: None,
             merge: None,
             merge_files: HashSet::new(),
@@ -749,6 +758,7 @@ impl GitPanel {
         self.op = Some(op.progress().into());
         self.confirm_delete = None;
         self.confirm_rollback = None;
+        self.confirm_force = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             for save in saves {
@@ -772,6 +782,7 @@ impl GitPanel {
                         GitOp::Fetch => cli::fetch(&root),
                         GitOp::Pull => cli::pull(&root),
                         GitOp::Push => cli::push(&root, info.upstream.is_some(), info.remote.as_deref().unwrap_or("origin")),
+                        GitOp::ForcePush => cli::force_push(&root),
                         GitOp::Switch { name, remote } => cli::switch(&root, &name, remote)
                             .map(|_| format!("Switched to {}", if remote { name.split_once('/').map(|(_, b)| b).unwrap_or(&name) } else { &name })),
                         GitOp::NewBranch(name) => cli::create_branch(&root, &name).map(|_| format!("Created branch {}", name.trim())),
@@ -816,6 +827,13 @@ impl GitPanel {
                     }
                     Err(e) => match op {
                         GitOp::DeleteBranch { name, force: false } if graphyne_git::cli::is_not_merged(&e) => this.confirm_delete = Some(name),
+                        GitOp::Push if e.downcast_ref::<graphyne_git::cli::RewrittenHistory>().is_some() => {
+                            let msg = format!("{e:#}");
+                            this.confirm_force = e.downcast_ref::<graphyne_git::cli::RewrittenHistory>().map(|r| r.upstream.clone());
+                            this.status = Some((msg.clone().into(), true));
+                            cx.emit(PanelEvent::Notify(msg, true));
+                            cx.emit(PanelEvent::ShowGitTab);
+                        }
                         _ => {
                             let msg = format!("{e:#}");
                             this.status = Some((msg.clone().into(), true));
@@ -1284,6 +1302,58 @@ impl GitPanel {
             )
     }
 
+    /// "Force push?" after a push was refused over commits this branch rewrote.
+    fn render_force_confirm(&self, upstream: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let button = |id: &'static str, label: &'static str, danger: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .px(px(12.))
+                .rounded(px(6.))
+                .border_1()
+                .cursor_pointer()
+                .text_size(px(theme::UI_SMALL))
+                .when(danger, |d| d.bg(color(c::RED)).border_color(color(c::RED)).text_color(color(0xFFFFFF)).hover(|s| s.bg(color_a(c::RED, 0.85))))
+                .when(!danger, |d| d.border_color(color(c::POPUP_BORDER)).text_color(color(c::TEXT)).hover(|s| s.bg(color(c::HOVER))))
+                .child(label)
+        };
+        // Short lines that don't wrap (see render_rollback_confirm).
+        let lines = [
+            format!("You rewrote commits that {upstream} has"),
+            "(a rebase or an amend), so a plain push".to_string(),
+            "is refused. Force Push puts yours there.".to_string(),
+            "It stops if someone else pushed after".to_string(),
+            "your last fetch: nothing of theirs is lost.".to_string(),
+        ];
+        div()
+            .mx(px(8.))
+            .mb(px(6.))
+            .p(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .rounded(px(6.))
+            .bg(color_a(c::RED, 0.06))
+            .border_1()
+            .border_color(color_a(c::RED, 0.3))
+            .text_size(px(theme::UI_SMALL))
+            .child(div().text_color(color(c::TEXT)).font_weight(gpui::FontWeight::MEDIUM).child(format!("Force push to {upstream}?")))
+            .children(lines.into_iter().map(|l| div().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(color(c::TEXT_MUTED)).child(l)))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .pt(px(4.))
+                    .child(button("git-force-yes", "Force Push", true).tooltip(tooltip("git push --force-with-lease (only over the commit you last fetched)", None)).on_click(cx.listener(|this, _, _, cx| this.run_op(GitOp::ForcePush, cx))))
+                    .child(button("git-force-no", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_force = None;
+                        cx.notify();
+                    }))),
+            )
+    }
+
     /// The Commit button while a merge waits: commit it (or go on with the rebase) once the
     /// conflicts are resolved.
     fn finish_merge(&mut self, merge: MergeInfo, push: bool, cx: &mut Context<Self>) {
@@ -1678,6 +1748,7 @@ impl Render for GitPanel {
             .when_some(self.merge.clone(), |d, m| d.child(self.render_merge_banner(&m, cx)))
             .when_some(self.stash_form.clone(), |d, input| d.child(self.render_stash_form(input, cx)))
             .when_some(self.confirm_rollback.clone(), |d, files| d.child(self.render_rollback_confirm(&files, cx)))
+            .when_some(self.confirm_force.clone(), |d, upstream| d.child(self.render_force_confirm(&upstream, cx)))
             .child(div().id("changes").flex_1().min_h(px(0.)).w_full().overflow_y_scroll().child(list))
             .when(!self.stashes.is_empty(), |d| d.child(self.render_stashes(cx)))
             .when(!blocked.is_empty(), |d| {
@@ -1777,7 +1848,7 @@ impl Render for GitPanel {
                                             .overflow_hidden()
                                             .text_ellipsis()
                                             .text_color(color(c::ORANGE))
-                                            .tooltip(tooltip("It is on the remote already: after amending, a plain push is rejected (git push --force-with-lease rewrites it there)", None))
+                                            .tooltip(tooltip("It is on the remote already: after amending, a plain push is refused and Push offers Force Push", None))
                                             .child("already pushed"),
                                     )
                                 }),

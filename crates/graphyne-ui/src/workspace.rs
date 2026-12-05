@@ -406,6 +406,11 @@ impl Workspace {
             }
             PanelEvent::ShowBranches => this.toggle_branches(window, cx),
             PanelEvent::GitOpDone => this.history.update(cx, |h, cx| h.refresh(cx)),
+            PanelEvent::ShowGitTab => {
+                this.left = true;
+                this.left_tab = LeftTab::Git;
+                cx.notify();
+            }
             PanelEvent::OpenCompare { path, labels, left, right } => {
                 let (path, labels, left, right) = (path.clone(), labels.clone(), left.clone(), right.clone());
                 this.pane().update(cx, |p, cx| p.open_compare(path, labels, left, right, window, cx));
