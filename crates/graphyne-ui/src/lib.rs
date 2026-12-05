@@ -91,7 +91,15 @@ pub fn run() {
     // reopens the session's projects even when Settings says to start with Welcome.
     let first_arg = std::env::args().nth(1);
     let force_reopen = first_arg.as_deref() == Some(RESTART_ARG);
-    let root_arg = first_arg.filter(|_| !force_reopen).map(PathBuf::from);
+    // Anything else that isn't a folder (`--version`, a mistyped path) starts Graphyne as if
+    // there were no argument — never a project window for it in the session and recent list.
+    let root_arg = first_arg.filter(|_| !force_reopen).map(PathBuf::from).filter(|p| {
+        let dir = p.is_dir();
+        if !dir {
+            log::warn!("not a folder, ignored: {}", p.display());
+        }
+        dir
+    });
 
     let app = Application::new().with_assets(assets::Assets);
     mark("platform init");
