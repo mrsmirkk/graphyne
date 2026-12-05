@@ -63,10 +63,10 @@ impl LiveServer {
 
     fn handle(&self, stream: TcpStream) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let mut reader = BufReader::new(match stream.try_clone() {
-            Ok(s) => s,
-            Err(_) => return,
-        });
+        // Read through a reference, not a `try_clone`: on Windows the duplicate is briefly
+        // inheritable, and a process started just then (curl, a language server) would hold
+        // the connection open until it exits, then reset it.
+        let mut reader = BufReader::new(&stream);
         let mut request_line = String::new();
         if reader.read_line(&mut request_line).is_err() {
             return;
