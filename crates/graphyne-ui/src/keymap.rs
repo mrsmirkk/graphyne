@@ -63,6 +63,8 @@ pub static COMMANDS: &[Command] = &[
     cmd!("debug", "Debug Current File", "Run and debug", "Workspace", ["shift-f9"], actions::DebugActive),
     cmd!("run_tests", "Run Tests at Caret", "Run and debug", "Workspace", ["mod-shift-f10"], actions::RunTestsAtCaret),
     cmd!("debug_tests", "Debug Tests at Caret", "Run and debug", "Workspace", ["mod-shift-f9"], actions::DebugTestsAtCaret),
+    // Only in .http / .rest files (their editor adds "http" to its context).
+    cmd!("http_run", "Send HTTP Request at Caret", "Run and debug", "Workspace", ["mod-enter@Editor && http"], actions::RunHttpRequest),
     cmd!("markdown_preview", "Open Markdown Preview", "Editor", "Workspace", ["mod-shift-v"], actions::OpenMarkdownPreview),
     cmd!("debug_resume", "Resume", "Run and debug", "Workspace", ["f9"], actions::DebugResume),
     cmd!("debug_step_over", "Step Over", "Run and debug", "Workspace", ["f8"], actions::DebugStepOver),

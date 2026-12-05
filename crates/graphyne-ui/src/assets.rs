@@ -20,7 +20,7 @@ static ICONS: &[(&str, &[u8])] = icons![
     "error", "library", "structure", "shield", "terminal", "binary", "undo", "dot", "sparkle", "database",
     "bug", "pause", "resume", "step-over", "step-into", "step-out", "restart",
     "file-plus", "folder-plus", "pencil", "trash", "copy", "folder-open", "menu", "table", "eye", "key",
-    "arrow-down", "arrow-up", "flask", "archive", "git-compare", "tag",
+    "arrow-down", "arrow-up", "flask", "archive", "git-compare", "tag", "globe",
 ];
 
 pub struct Assets;
@@ -110,6 +110,7 @@ pub enum Icon {
     Archive,
     Compare,
     Tag,
+    Globe,
 }
 
 impl Icon {
@@ -186,6 +187,7 @@ impl Icon {
             Archive => "icons/archive.svg",
             Compare => "icons/git-compare.svg",
             Tag => "icons/tag.svg",
+            Globe => "icons/globe.svg",
         }
     }
 }

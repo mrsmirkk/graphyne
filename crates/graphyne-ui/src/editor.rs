@@ -72,6 +72,8 @@ pub enum EditorEvent {
     Reloaded,
     /// ▶ in the gutter: run these tests of the file (under the debugger when `true`).
     RunTests(Framework, PathBuf, Vec<TestItem>, bool),
+    /// ▶ of an HTTP request (a `.http` file): send the request on this line; the file's text.
+    RunHttp(PathBuf, usize, String),
 }
 
 /// The tests in the file: ▶ in the gutter, ✓ / ✗ after a run.
@@ -219,6 +221,8 @@ pub struct Editor {
     debugger: Option<Entity<crate::debugger::Debugger>>,
     _debug_sub: Option<gpui::Subscription>,
     pub tests: Option<Arc<EditorTests>>,
+    /// The request lines of a `.http` / `.rest` file: ▶ in the gutter.
+    pub http_requests: Option<Arc<Vec<usize>>>,
     test_runner: Option<Entity<crate::test_runner::TestRunner>>,
     /// Right click on ▶: Run / Debug for that test, at the mouse.
     test_menu: Option<(TestItem, Point<Pixels>)>,
@@ -295,6 +299,7 @@ impl Editor {
             debugger,
             _debug_sub: debug_sub,
             tests: None,
+            http_requests: None,
             test_runner: None,
             test_menu: None,
             _tests_sub: None,
@@ -321,6 +326,32 @@ impl Editor {
         let text = self.buffer.rope().to_string();
         let items = testing::item_at(&tests.items, &text, row).cloned().into_iter().collect();
         Some((tests.framework, path, items))
+    }
+
+    /// Ctrl+Enter in a `.http` file: (the file, the caret's line, the text).
+    pub fn http_at_caret(&self) -> Option<(PathBuf, usize, String)> {
+        let path = self.path.clone().filter(|p| graphyne_core::http_client::is_http_file(p))?;
+        let (row, _) = self.buffer.row_col(self.sel.head);
+        Some((path, row, self.buffer.rope().to_string()))
+    }
+
+    /// Show `text`, which isn't a file (an HTTP response), highlighted as `language`.
+    pub fn show_text(&mut self, text: &str, language: LanguageId, cx: &mut Context<Self>) {
+        self.buffer.replace_all(text);
+        let v = self.buffer.version();
+        self.buffer.mark_saved(v);
+        self.sel = Selection::caret(0);
+        self.carets.clear();
+        self.goal_col = None;
+        self.scroll_y = px(0.);
+        self.scroll_x = px(0.);
+        self.folded.clear();
+        self.rebuild_hidden();
+        self.fold_ranges = Arc::new(Vec::new());
+        self.language = language;
+        self.tree = None;
+        self.schedule_reparse(cx);
+        cx.notify();
     }
 
     // ----- public accessors (status bar, structure view, workspace) -----
@@ -537,7 +568,7 @@ impl Editor {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let (hunks, secrets, words, tests) = cx
+            let (hunks, secrets, words, tests, http) = cx
                 .background_spawn(async move {
                     // Big files: only the head is scanned and there is no gutter diff.
                     let large = rope.len_bytes() > LARGE_FILE_BYTES;
@@ -546,12 +577,16 @@ impl Editor {
                     let scan_slice = &text[..floor_char_boundary(&text, 2 * 1024 * 1024)];
                     let secrets = graphyne_core::secrets::scan(scan_slice);
                     let words = collect_words(scan_slice);
+                    let http = file
+                        .as_ref()
+                        .filter(|(path, _)| graphyne_core::http_client::is_http_file(path))
+                        .map(|_| graphyne_core::http_client::parse(scan_slice).requests.iter().map(|r| r.line).collect::<Vec<_>>());
                     let tests = file.and_then(|(path, root)| {
                         let framework = testing::framework_for(&path, &root)?;
                         let items = testing::discover(framework, &path, &root, scan_slice);
                         (!items.is_empty()).then(|| EditorTests { framework, scope: testing::scope_of_file(framework, &path, &root), items })
                     });
-                    (hunks, secrets, words, tests)
+                    (hunks, secrets, words, tests, http)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -560,6 +595,7 @@ impl Editor {
                     this.secrets = Arc::new(secrets);
                     this.words = Arc::new(words);
                     this.tests = tests.map(Arc::new);
+                    this.http_requests = http.map(Arc::new);
                     cx.notify();
                 }
             })
@@ -1832,6 +1868,10 @@ impl Editor {
                     if let Some(item) = tests.items.iter().find(|i| i.line == row) {
                         cx.emit(EditorEvent::RunTests(tests.framework, path, vec![item.clone()], false));
                     }
+                } else if let (Some(row), Some(lines), Some(path)) = (row, self.http_requests.clone(), self.path.clone())
+                    && lines.contains(&row)
+                {
+                    cx.emit(EditorEvent::RunHttp(path, row, self.buffer.rope().to_string()));
                 }
                 return;
             }
@@ -2594,7 +2634,7 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             prepaint_editor.update(cx, |e, _| {
                 let digits = (e.buffer.len_lines().max(1) as f32).log10().floor() as usize + 1;
                 let blame_w = if e.blame.is_some() { char_width * blame::BLAME_CHARS as f32 + px(14.) } else { px(0.) };
-                let test_w = if e.tests.is_some() { px(TEST_W) } else { px(0.) };
+                let test_w = if e.tests.is_some() || e.http_requests.is_some() { px(TEST_W) } else { px(0.) };
                 let gutter = blame_w + test_w + px(18.) + char_width * digits.max(3) as f32 + px(22. + FOLD_W);
                 // Soft wrap: as many columns as fit left of the scrollbar.
                 let cols = ((bounds.size.width - gutter - px(28.)) / char_width).floor().max(20.) as usize;
@@ -2653,7 +2693,7 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             });
             let digits = (e.buffer.len_lines().max(1) as f32).log10().floor() as usize + 1;
             let blame_width = if e.blame.is_some() { char_width * blame::BLAME_CHARS as f32 + px(14.) } else { px(0.) };
-            let test_width = if e.tests.is_some() { px(TEST_W) } else { px(0.) };
+            let test_width = if e.tests.is_some() || e.http_requests.is_some() { px(TEST_W) } else { px(0.) };
             let gutter_width = blame_width + test_width + px(18.) + char_width * digits.max(3) as f32 + px(22. + FOLD_W);
             let text_x = bounds.left() + gutter_width - e.scroll_x;
             let total_rows = e.total_display_rows();
@@ -2937,7 +2977,11 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                         })
                         .collect()
                 }
-                None => Vec::new(),
+                // ▶ of the requests of a `.http` file.
+                None => match &e.http_requests {
+                    Some(lines) => lines.iter().filter(|l| rows.iter().any(|r| r.row == Some(**l) && !r.cont)).map(|l| (*l, None)).collect(),
+                    None => Vec::new(),
+                },
             };
             PaintState {
                 frame_start,
@@ -3491,7 +3535,8 @@ impl Render for Editor {
         let actions = if focused { self.render_actions(cx) } else { None };
         div()
             .id("editor")
-            .key_context("Editor")
+            // "http": Ctrl+Enter sends the request at the caret.
+            .key_context(if self.http_requests.is_some() { "Editor http" } else { "Editor" })
             .track_focus(&self.focus_handle)
             .size_full()
             .relative()

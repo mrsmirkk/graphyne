@@ -34,6 +34,7 @@ actions!(
         DebugActive,
         RunTestsAtCaret,
         DebugTestsAtCaret,
+        RunHttpRequest,
         OpenMarkdownPreview,
         ShowProblems,
         ShowTodo,

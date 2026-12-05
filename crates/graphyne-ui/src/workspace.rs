@@ -24,6 +24,7 @@ use crate::panels::{FileReplace, FindPanel, GitOp, GitPanel, HistoryPanel, Panel
 use crate::search_everywhere::{IdeAction, SearchEverywhere as SearchView, SearchEvent, SearchItem};
 use crate::terminal_view::{DetachedTerminal, TerminalPanel, TerminalPanelEvent};
 use crate::problems_panel::{ProblemsEvent, ProblemsPanel};
+use crate::http_panel::{HttpEvent, HttpPanel};
 use crate::test_runner::{TestRequest, TestRunner, TestRunnerEvent};
 use graphyne_core::testing::{Framework, TestItem};
 use crate::theme::{self, c, color, color_a};
@@ -80,6 +81,8 @@ enum BottomView {
     Tests,
     /// Problems and TODO of the project.
     Problems,
+    /// The HTTP client's answers.
+    Http,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -158,6 +161,7 @@ pub struct Workspace {
     debug_panel: Entity<crate::debug_panel::DebugPanel>,
     test_runner: Entity<TestRunner>,
     problems: Entity<ProblemsPanel>,
+    http: Entity<HttpPanel>,
     bottom_view: BottomView,
     detached: Option<WindowHandle<DetachedTerminal>>,
     search: Option<(Entity<SearchView>, Subscription)>,
@@ -452,6 +456,7 @@ impl Workspace {
             PaneEvent::Notify(msg) => this.notify_user(msg.clone(), false, cx),
             PaneEvent::PipInstall(package) => this.pip_install(package.clone(), window, cx),
             PaneEvent::RunTests(fw, path, items, debug) => this.run_tests(*fw, path.clone(), items.clone(), *debug, window, cx),
+            PaneEvent::RunHttp(path, line, text) => this.run_http(path.clone(), *line, text.clone(), cx),
         };
         subs.push(cx.subscribe_in(&pane, window, move |this, _, ev, window, cx| pane_handler(this, ev, window, cx)));
         subs.push(cx.subscribe_in(&pane2, window, move |this, _, ev, window, cx| pane_handler(this, ev, window, cx)));
@@ -499,6 +504,19 @@ impl Workspace {
                 let mode = *mode;
                 this.show_problems(mode, cx);
             }
+            TerminalPanelEvent::ShowHttp => {
+                this.bottom_view = BottomView::Http;
+                cx.notify();
+            }
+        }));
+        let http = cx.new(|cx| HttpPanel::new(root.clone(), cx));
+        subs.push(cx.subscribe_in(&http, window, |this, _, ev, window, cx| match ev {
+            HttpEvent::OpenAt(path, line) => this.open_file(path.clone(), Some((*line, 0)), window, cx),
+            HttpEvent::ShowTerminal => {
+                this.bottom_view = BottomView::Terminal;
+                cx.notify();
+            }
+            HttpEvent::Notify(msg, error) => this.notify_user(msg.clone(), *error, cx),
         }));
         subs.push(cx.subscribe_in(&problems, window, |this, _, ev, window, cx| match ev {
             ProblemsEvent::OpenAt(path, line, col) => this.open_file(path.clone(), Some((*line, *col)), window, cx),
@@ -592,6 +610,7 @@ impl Workspace {
             debug_panel,
             test_runner,
             problems,
+            http,
             bottom_view: BottomView::Terminal,
             detached: None,
             search: None,
@@ -663,11 +682,12 @@ impl Workspace {
         ws.start_watcher(cx);
         ws.check_requirements(cx);
         ws.terminal.update(cx, |t, cx| t.ensure_terminal(cx));
-        let (dbg, tests, problems) = (ws.debugger.clone(), ws.test_runner.clone(), ws.problems.clone());
+        let (dbg, tests, problems, http) = (ws.debugger.clone(), ws.test_runner.clone(), ws.problems.clone(), ws.http.clone());
         ws.terminal.update(cx, |t, cx| {
             t.debugger = Some(dbg);
             t.tests = Some(tests);
             t.set_problems(problems, cx);
+            t.set_http(http, cx);
         });
         window.focus(&ws.focus_handle);
         ws
@@ -2738,6 +2758,26 @@ impl Workspace {
         cx.notify();
     }
 
+    /// ▶ of a request in a `.http` file, or Ctrl+Enter on it: send it, the answer in the
+    /// bottom panel.
+    fn run_http(&mut self, path: PathBuf, line: usize, text: String, cx: &mut Context<Self>) {
+        match self.http.update(cx, |h, cx| h.run(path, line, &text, cx)) {
+            Ok(()) => {
+                self.bottom = true;
+                self.bottom_view = BottomView::Http;
+                cx.notify();
+            }
+            Err(e) => self.notify_user(e, true, cx),
+        }
+    }
+
+    fn run_http_action(&mut self, _: &RunHttpRequest, _: &mut Window, cx: &mut Context<Self>) {
+        match self.pane().read(cx).active_editor().and_then(|e| e.read(cx).http_at_caret()) {
+            Some((path, line, text)) => self.run_http(path, line, text, cx),
+            None => self.notify_user("Ctrl+Enter sends the HTTP request at the caret of a .http or .rest file", false, cx),
+        }
+    }
+
     fn show_problems_action(&mut self, _: &ShowProblems, _: &mut Window, cx: &mut Context<Self>) {
         self.show_problems(crate::problems_panel::Mode::Problems, cx);
     }
@@ -4463,7 +4503,8 @@ impl Render for Workspace {
         let debug_view = self.bottom_view == BottomView::Debug && self.debugger.read(cx).session.is_some();
         let tests_view = self.bottom_view == BottomView::Tests && self.test_runner.read(cx).run.is_some();
         let problems_view = self.bottom_view == BottomView::Problems;
-        let show_bottom = self.bottom && (self.detached.is_none() || debug_view || tests_view || problems_view);
+        let http_view = self.bottom_view == BottomView::Http;
+        let show_bottom = self.bottom && (self.detached.is_none() || debug_view || tests_view || problems_view || http_view);
         let title_bar = self.render_title_bar(window, cx);
         let left = self.left.then(|| self.render_left(window, cx));
         let right = self.right.then(|| self.render_right(cx));
@@ -4501,6 +4542,8 @@ impl Render for Workspace {
                     self.test_runner.clone().into_any_element()
                 } else if problems_view {
                     self.problems.clone().into_any_element()
+                } else if http_view {
+                    self.http.clone().into_any_element()
                 } else {
                     self.terminal.clone().into_any_element()
                 };
@@ -4580,6 +4623,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::detach_action))
             .on_action(cx.listener(Self::debug_active))
             .on_action(cx.listener(Self::run_tests_at_caret))
+            .on_action(cx.listener(Self::run_http_action))
             .on_action(cx.listener(Self::debug_tests_at_caret))
             .on_action(cx.listener(Self::open_markdown_preview))
             .on_action(cx.listener(Self::show_problems_action))

@@ -19,6 +19,7 @@ mod git_log_view;
 mod rebase_view;
 mod hex_view;
 mod history_view;
+mod http_panel;
 mod keymap;
 mod lsp_store;
 mod lua_bridge;

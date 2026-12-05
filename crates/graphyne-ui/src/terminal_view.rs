@@ -542,6 +542,7 @@ pub enum TerminalPanelEvent {
     ShowDebug,
     ShowTests,
     ShowProblems(crate::problems_panel::Mode),
+    ShowHttp,
 }
 
 struct TermTab {
@@ -562,6 +563,8 @@ pub struct TerminalPanel {
     pub tests: Option<Entity<crate::test_runner::TestRunner>>,
     problems: Option<Entity<crate::problems_panel::ProblemsPanel>>,
     _problems_sub: Option<Subscription>,
+    http: Option<Entity<crate::http_panel::HttpPanel>>,
+    _http_sub: Option<Subscription>,
 }
 
 impl EventEmitter<TerminalPanelEvent> for TerminalPanel {}
@@ -574,13 +577,19 @@ impl Focusable for TerminalPanel {
 
 impl TerminalPanel {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self { focus_handle: cx.focus_handle(), tabs: Vec::new(), active: 0, root, detached: false, counter: 0, debugger: None, tests: None, problems: None, _problems_sub: None }
+        Self { focus_handle: cx.focus_handle(), tabs: Vec::new(), active: 0, root, detached: false, counter: 0, debugger: None, tests: None, problems: None, _problems_sub: None, http: None, _http_sub: None }
     }
 
     /// The Problems / TODO panel, whose numbers its tabs show.
     pub fn set_problems(&mut self, problems: Entity<crate::problems_panel::ProblemsPanel>, cx: &mut Context<Self>) {
         self._problems_sub = Some(cx.observe(&problems, |_, _, cx| cx.notify()));
         self.problems = Some(problems);
+    }
+
+    /// The HTTP client's answers: a tab for them once there are any.
+    pub fn set_http(&mut self, http: Entity<crate::http_panel::HttpPanel>, cx: &mut Context<Self>) {
+        self._http_sub = Some(cx.observe(&http, |_, _, cx| cx.notify()));
+        self.http = Some(http);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -795,6 +804,27 @@ impl Render for TerminalPanel {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalPanelEvent::ShowTests)))
                     .child(icon(Icon::Flask, 13., color(c::GREEN)))
                     .child(format!("Tests: {t}")),
+            );
+        }
+        let http_count = self.http.as_ref().map(|h| h.read(cx).len()).unwrap_or(0);
+        if http_count > 0 {
+            header = header.child(
+                div()
+                    .id("term-http-tab")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(26.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(theme::UI_TEXT))
+                    .text_color(color(c::TEXT_MUTED))
+                    .hover(|s| s.bg(color(c::HOVER)))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalPanelEvent::ShowHttp)))
+                    .child(icon(Icon::Globe, 13., color(c::TEXT_MUTED)))
+                    .child(format!("HTTP Client {http_count}")),
             );
         }
         for (ix, tab) in self.tabs.iter().enumerate() {

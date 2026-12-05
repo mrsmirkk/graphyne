@@ -67,6 +67,8 @@ pub enum PaneEvent {
     Jumped(PathBuf, usize, usize),
     PipInstall(String),
     RunTests(graphyne_core::testing::Framework, PathBuf, Vec<graphyne_core::testing::TestItem>, bool),
+    /// Send the HTTP request on (path, line) of this text.
+    RunHttp(PathBuf, usize, String),
 }
 
 pub struct EditorPane {
@@ -598,6 +600,7 @@ impl EditorPane {
             }
             EditorEvent::PipInstall(p) => cx.emit(PaneEvent::PipInstall(p.clone())),
             EditorEvent::RunTests(fw, path, items, debug) => cx.emit(PaneEvent::RunTests(*fw, path.clone(), items.clone(), *debug)),
+            EditorEvent::RunHttp(path, line, text) => cx.emit(PaneEvent::RunHttp(path.clone(), *line, text.clone())),
         }));
         editor
     }

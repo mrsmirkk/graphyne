@@ -15,6 +15,7 @@ pub mod download;
 pub mod fs_ops;
 pub mod fs_util;
 pub mod fuzzy;
+pub mod http_client;
 pub mod language;
 pub mod libraries;
 pub mod local_history;
