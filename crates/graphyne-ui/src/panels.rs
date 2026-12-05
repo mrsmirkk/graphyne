@@ -36,6 +36,8 @@ pub enum PanelEvent {
     OpenCompare { path: PathBuf, labels: (SharedString, SharedString), left: String, right: String },
     /// History: cherry-pick this commit (id, summary) onto the current branch.
     CherryPick(String, String),
+    /// History: show what this commit changed.
+    ShowCommit(String),
     /// A [`GitOp`] finished (the branch list may have changed).
     GitOpDone,
 }
@@ -1916,6 +1918,14 @@ impl HistoryPanel {
                 this.menu = None;
                 cx.notify();
             }))
+            .child(item("history-show", "Show Changes".into(), Icon::Compare).on_click(cx.listener({
+                let id = cm.id.clone();
+                move |this, _, _, cx| {
+                    this.menu = None;
+                    cx.emit(PanelEvent::ShowCommit(id.clone()));
+                    cx.notify();
+                }
+            })))
             .child(item("history-cherry-pick", "Cherry-Pick".into(), Icon::Commit).tooltip(tooltip("Copy this commit's changes onto the current branch as a new commit", None)).on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = None;
                 cx.emit(PanelEvent::CherryPick(id.clone(), summary.clone()));
@@ -2005,6 +2015,11 @@ impl Render for HistoryPanel {
                                 .px(px(8.))
                                 .rounded(px(5.))
                                 .hover(|s| s.bg(color(c::HOVER)))
+                                .cursor_pointer()
+                                .on_click(cx.listener({
+                                    let id = cm.id.clone();
+                                    move |_, _, _, cx| cx.emit(PanelEvent::ShowCommit(id.clone()))
+                                }))
                                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                     this.menu = Some((ix, ev.position));
                                     cx.notify();

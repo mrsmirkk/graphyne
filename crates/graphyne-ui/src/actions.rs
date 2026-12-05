@@ -23,6 +23,8 @@ actions!(
         CloseAllTabs,
         Quit,
         CheckForUpdates,
+        GitFileHistory,
+        GitLinesHistory,
         NextTab,
         PrevTab,
         FindInFiles,

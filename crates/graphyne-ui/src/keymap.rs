@@ -110,6 +110,8 @@ pub static COMMANDS: &[Command] = &[
     cmd!("git_fetch", "Fetch", "Git", "Workspace", [], actions::GitFetch),
     cmd!("git_branches", "Branches", "Git", "Workspace", [], actions::GitBranches),
     cmd!("git_blame", "Annotate with Git Blame", "Git", "Editor", [], editor::ToggleBlame),
+    cmd!("git_file_history", "History of This File (Git)", "Git", "Workspace", [], actions::GitFileHistory),
+    cmd!("git_lines_history", "History of the Selected Lines (Git)", "Git", "Workspace", ["alt-shift-h"], actions::GitLinesHistory),
     cmd!("terminal_copy", "Copy", "Terminal", "Terminal", ["mod-shift-c"], terminal::Copy),
     cmd!("terminal_paste", "Paste", "Terminal", "Terminal", ["mod-shift-v", "shift-insert"], terminal::Paste),
     cmd!("sql_run", "Run Statement in SQL Console", "Database", "DbConsole", ["mod-enter"], crate::database::RunStatement),

@@ -29,6 +29,8 @@ pub enum FileTreeEvent {
     Error(String),
     /// Local History of a file or a folder (is_dir).
     ShowHistory(PathBuf, bool),
+    /// The Git history of a file.
+    GitHistory(PathBuf),
 }
 
 #[derive(Clone)]
@@ -848,6 +850,14 @@ impl FileTree {
                 d.child(item("tree-copy-rel", "Copy Relative Path", None, Icon::Copy).on_click(cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(rel.replace('\\', "/")));
                     this.menu = None;
+                    cx.notify();
+                })))
+            })
+            .when(in_project && !is_dir, |d| {
+                let git_path = path.clone();
+                d.child(item("tree-git-history", "Git History", None, Icon::Commit).on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    cx.emit(FileTreeEvent::GitHistory(git_path.clone()));
                     cx.notify();
                 })))
             })

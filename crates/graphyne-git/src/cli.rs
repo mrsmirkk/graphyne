@@ -449,6 +449,130 @@ pub fn file_at(root: &Path, rev: &str, rel: &str) -> Option<String> {
     run(root, &["show", &format!("{rev}:{rel}")], None).ok()
 }
 
+/// A file a commit changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChangedFile {
+    /// Its path after the commit.
+    pub path: String,
+    /// Its path before (a rename), else the same as `path`.
+    pub old_path: String,
+    pub kind: ChangeKind,
+}
+
+impl ChangedFile {
+    /// The file before the commit (empty when the commit added it) and after (empty when it
+    /// deleted it).
+    pub fn texts(&self, root: &Path, id: &str) -> (String, String) {
+        let before = if self.kind == ChangeKind::Added { None } else { file_at(root, &format!("{id}^"), &self.old_path) };
+        let after = if self.kind == ChangeKind::Deleted { None } else { file_at(root, id, &self.path) };
+        (before.unwrap_or_default(), after.unwrap_or_default())
+    }
+}
+
+/// `--name-status` lines ("M\tpath", "R087\told\tnew") as files.
+fn parse_name_status(text: &str) -> Vec<ChangedFile> {
+    text.lines()
+        .filter_map(|l| {
+            let mut parts = l.split('\t');
+            let status = parts.next()?;
+            let first = parts.next()?.to_string();
+            let second = parts.next().map(str::to_string);
+            let kind = match status.chars().next()? {
+                'A' => ChangeKind::Added,
+                'D' => ChangeKind::Deleted,
+                'R' => ChangeKind::Renamed,
+                _ => ChangeKind::Modified,
+            };
+            // A copy ("C…\tsource\tcopy") is a new file made from another one.
+            let kind = if status.starts_with('C') { ChangeKind::Added } else { kind };
+            Some(match second {
+                Some(new) if kind == ChangeKind::Renamed => ChangedFile { path: new, old_path: first, kind },
+                Some(new) => ChangedFile { path: new.clone(), old_path: new, kind },
+                None => ChangedFile { path: first.clone(), old_path: first, kind },
+            })
+        })
+        .collect()
+}
+
+const ENTRY_FORMAT: &str = "--format=%x1e%H%x1f%h%x1f%s%x1f%an%x1f%ct";
+
+/// "%H\x1f%h\x1f%s\x1f%an\x1f%ct" as an entry.
+fn parse_entry(line: &str) -> Option<LogEntry> {
+    let mut p = line.split('\u{1f}');
+    Some(LogEntry {
+        id: p.next()?.trim().to_string(),
+        short_id: p.next()?.to_string(),
+        summary: p.next()?.to_string(),
+        author: p.next()?.to_string(),
+        time: p.next()?.trim().parse().unwrap_or(0),
+    })
+}
+
+/// A commit in a file's history, with what it did to the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileCommit {
+    pub entry: LogEntry,
+    pub file: ChangedFile,
+}
+
+/// The commits that changed `rel`, newest first, following it through renames.
+pub fn file_history(root: &Path, rel: &str) -> Result<Vec<FileCommit>> {
+    let out = run(root, &["log", "--follow", "-M", "--max-count=2000", ENTRY_FORMAT, "--name-status", "--", rel], None)?;
+    Ok(out
+        .split('\u{1e}')
+        .filter_map(|record| {
+            let (head, rest) = record.split_once('\n').unwrap_or((record, ""));
+            let entry = parse_entry(head)?;
+            // A merge lists no change of its own here: the commits it brought in do.
+            let file = parse_name_status(rest).into_iter().next()?;
+            Some(FileCommit { entry, file })
+        })
+        .collect())
+}
+
+/// The commits that changed lines `first..=last` (1-based, as HEAD has the file) of `rel`,
+/// newest first.
+pub fn lines_history(root: &Path, rel: &str, first: usize, last: usize) -> Result<Vec<FileCommit>> {
+    let range = format!("-L{},{}:{rel}", first.max(1), last.max(first).max(1));
+    let out = run(root, &["log", "-s", "--format=%H", &range], None)?;
+    let ids: Vec<&str> = out.lines().map(str::trim).filter(|l| l.len() >= 7).collect();
+    let all = file_history(root, rel)?;
+    Ok(ids
+        .iter()
+        .map(|id| {
+            all.iter().find(|c| c.entry.id == *id).cloned().unwrap_or_else(|| {
+                // Not in the --follow walk (a merge's own change): what the commit did to the
+                // file as it is named now.
+                let entry = run(root, &["show", "-s", "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct", id], None)
+                    .ok()
+                    .and_then(|o| parse_entry(o.trim()))
+                    .unwrap_or_else(|| LogEntry { id: id.to_string(), short_id: id.chars().take(7).collect(), summary: String::new(), author: String::new(), time: 0 });
+                FileCommit { entry, file: ChangedFile { path: rel.to_string(), old_path: rel.to_string(), kind: ChangeKind::Modified } }
+            })
+        })
+        .collect())
+}
+
+/// One commit with its message and changed files.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommitDetails {
+    pub entry: LogEntry,
+    /// The whole message (summary and body).
+    pub message: String,
+    /// The files it changed (against its first parent, for a merge).
+    pub files: Vec<ChangedFile>,
+}
+
+pub fn commit_details(root: &Path, id: &str) -> Result<CommitDetails> {
+    let out = run(root, &["show", "--diff-merges=first-parent", "-M", "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct%x1f%B%x1e", "--name-status", id, "--"], None)?;
+    let (head, files) = out.split_once('\u{1e}').ok_or_else(|| anyhow!("git show: unexpected output"))?;
+    let mut parts = head.splitn(6, '\u{1f}');
+    let mut next = || parts.next().unwrap_or_default().to_string();
+    let entry = LogEntry { id: next(), short_id: next(), summary: next(), author: next(), time: next().trim().parse().unwrap_or(0) };
+    let message = next().trim_end().to_string();
+    Ok(CommitDetails { entry, message, files: parse_name_status(files) })
+}
+
 /// One commit of a blame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlameCommit {
@@ -584,6 +708,59 @@ filename a.txt
         assert_eq!(file_at(&dir, "feature", "a.txt").as_deref(), Some("one\ntwo\n"));
         assert_eq!(file_at(&dir, "HEAD", "new.txt"), None);
         assert!(compare_with(&dir, "no-such-branch").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file's history (through a rename), a line range's history and one commit's files,
+    /// with the real `git`.
+    #[test]
+    fn file_line_and_commit_history() {
+        if git_exe().is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("graphyne-git-filelog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| run(&dir, args, None).unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "core.autocrlf", "false"]);
+        let body = "fn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\nfn e() {}\nfn f() {}\n";
+        std::fs::write(dir.join("old.rs"), body).unwrap();
+        std::fs::write(dir.join("other.txt"), "x\n").unwrap();
+        crate::commit_paths(&dir, &["old.rs".into(), "other.txt".into()], "Start").unwrap();
+        std::fs::write(dir.join("old.rs"), body.replace("fn b() {}", "fn b() { 1 }")).unwrap();
+        crate::commit_paths(&dir, &["old.rs".into()], "Change b").unwrap();
+        git(&["mv", "old.rs", "new.rs"]);
+        git(&["commit", "-q", "-m", "Rename\n\nold.rs is new.rs now"]);
+        std::fs::write(dir.join("new.rs"), body.replace("fn b() {}", "fn b() { 1 }").replace("fn e() {}", "fn e() { 2 }")).unwrap();
+        crate::commit_paths(&dir, &["new.rs".into()], "Change e").unwrap();
+
+        let h = file_history(&dir, "new.rs").unwrap();
+        assert_eq!(h.iter().map(|c| c.entry.summary.as_str()).collect::<Vec<_>>(), ["Change e", "Rename", "Change b", "Start"]);
+        assert_eq!(h[1].file, ChangedFile { path: "new.rs".into(), old_path: "old.rs".into(), kind: ChangeKind::Renamed });
+        assert_eq!(h[2].file.path, "old.rs");
+        assert_eq!(h[3].file.kind, ChangeKind::Added);
+        assert_eq!(h[0].entry.author, "Test");
+        // What "Change b" did, as the file was called then.
+        let (before, after) = h[2].file.texts(&dir, &h[2].entry.id);
+        assert_eq!((before.as_str(), after.contains("fn b() { 1 }")), (body, true));
+        assert_eq!(h[3].file.texts(&dir, &h[3].entry.id).0, "");
+
+        // Line 2 (fn b) changed in "Change b" and was added in "Start"; line 5 (fn e) in
+        // "Change e" and "Start".
+        let names = |v: Vec<FileCommit>| v.into_iter().map(|c| c.entry.summary).collect::<Vec<_>>();
+        assert_eq!(names(lines_history(&dir, "new.rs", 2, 2).unwrap()), ["Change b", "Start"]);
+        assert_eq!(names(lines_history(&dir, "new.rs", 5, 5).unwrap()), ["Change e", "Start"]);
+
+        let d = commit_details(&dir, &h[1].entry.id).unwrap();
+        assert_eq!(d.entry.summary, "Rename");
+        assert_eq!(d.message, "Rename\n\nold.rs is new.rs now");
+        assert_eq!(d.files, [ChangedFile { path: "new.rs".into(), old_path: "old.rs".into(), kind: ChangeKind::Renamed }]);
+        let first = commit_details(&dir, &h[3].entry.id).unwrap();
+        assert_eq!(first.files.iter().map(|f| (f.path.as_str(), f.kind)).collect::<Vec<_>>(), [("old.rs", ChangeKind::Added), ("other.txt", ChangeKind::Added)]);
+        assert!(commit_details(&dir, "no-such-commit").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

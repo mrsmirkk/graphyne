@@ -13,6 +13,7 @@ use crate::database::{ConnectionForm, DatabasePanel, DbPanelEvent, DbStore, Engi
 use crate::editor_pane::{EditorPane, PaneEvent, PaneItem};
 use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::branch_compare::{BranchCompareView, CompareEvent};
+use crate::git_log_view::{GitLogEvent, GitLogView, LogSource};
 use crate::git_branches::{BranchesEvent, BranchesPopup};
 use crate::history_view::{HistoryEvent, HistoryView};
 use crate::merge_view::{MergeEvent, MergeView};
@@ -168,6 +169,8 @@ pub struct Workspace {
     history_view: Option<(Entity<HistoryView>, Subscription)>,
     /// Compare with Current (a branch against the current one).
     compare_view: Option<(Entity<BranchCompareView>, Subscription)>,
+    /// A file's, some lines' or a commit's Git history.
+    git_log_view: Option<(Entity<GitLogView>, Subscription)>,
     /// Run configurations (.graphyne/run.json) and the one picked next to ▷ (None: the file
     /// in the editor).
     run_configs: RunConfigs,
@@ -360,6 +363,7 @@ impl Workspace {
                 this.git.update(cx, |g, cx| g.refresh(cx));
             }
             FileTreeEvent::ShowHistory(path, is_dir) => this.open_history(Some(path.clone()), *is_dir, window, cx),
+            FileTreeEvent::GitHistory(path) => this.open_file_log(path.clone(), None, window, cx),
             FileTreeEvent::Error(text) => {
                 this.notify_user(text.clone(), true, cx);
                 this.show_notifications = true;
@@ -403,6 +407,7 @@ impl Workspace {
                 let (path, labels, left, right) = (path.clone(), labels.clone(), left.clone(), right.clone());
                 this.pane().update(cx, |p, cx| p.open_compare(path, labels, left, right, window, cx));
             }
+            PanelEvent::ShowCommit(id) => this.open_git_log(LogSource::Commit(id.clone()), window, cx),
             PanelEvent::CherryPick(id, summary) => {
                 let op = GitOp::CherryPick { id: id.clone(), summary: summary.clone() };
                 this.git.update(cx, |g, cx| g.run_op(op, cx));
@@ -582,6 +587,7 @@ impl Workspace {
             local_history,
             history_view: None,
             compare_view: None,
+            git_log_view: None,
             run_configs,
             run_choice: None,
             run_form: None,
@@ -2370,6 +2376,72 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A Git history window over the workspace (Esc closes it).
+    fn open_git_log(&mut self, source: LogSource, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(info) = self.git.read(cx).info.clone() else {
+            self.notify_user("This project isn't a Git repository", false, cx);
+            return;
+        };
+        let view = cx.new(|cx| GitLogView::new(info.root.clone(), source, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, ev, window, cx| match ev {
+            GitLogEvent::Close => {
+                this.git_log_view = None;
+                this.pane().read(cx).focus_active(window, cx);
+                cx.notify();
+            }
+        });
+        window.focus(&view.focus_handle(cx));
+        self.git_log_view = Some((view, sub));
+        cx.notify();
+    }
+
+    /// The Git history of `path`, or of its lines `first..=last` (1-based).
+    fn open_file_log(&mut self, path: PathBuf, lines: Option<(usize, usize)>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(info) = self.git.read(cx).info.clone() else {
+            self.notify_user("This project isn't a Git repository", false, cx);
+            return;
+        };
+        let Some(rel) = graphyne_git::rel_path(&info.root, &path) else {
+            self.notify_user("The file isn't in the project's Git repository", false, cx);
+            return;
+        };
+        let source = match lines {
+            Some((first, last)) => LogSource::Lines(rel, first, last),
+            None => LogSource::File(rel),
+        };
+        self.open_git_log(source, window, cx);
+    }
+
+    fn git_file_history(&mut self, _: &crate::actions::GitFileHistory, window: &mut Window, cx: &mut Context<Self>) {
+        match self.pane().read(cx).active_editor().and_then(|e| e.read(cx).path.clone()) {
+            Some(path) => self.open_file_log(path, None, window, cx),
+            None => self.notify_user("Open a file to see its Git history", false, cx),
+        }
+    }
+
+    /// Alt+Shift+H: the history of the selected lines (the caret's line without a selection).
+    fn git_lines_history(&mut self, _: &crate::actions::GitLinesHistory, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.pane().read(cx).active_editor() else {
+            self.notify_user("Open a file and select lines to see their Git history", false, cx);
+            return;
+        };
+        let (path, first, last) = {
+            let e = editor.read(cx);
+            let sel = e.selection();
+            let first = e.buffer.char_to_line(sel.start);
+            let mut last = e.buffer.char_to_line(sel.end);
+            // A selection that ends at the start of a line doesn't take that line.
+            if last > first && e.buffer.line_to_char(last) == sel.end {
+                last -= 1;
+            }
+            (e.path.clone(), first + 1, last + 1)
+        };
+        match path {
+            Some(path) => self.open_file_log(path, Some((first, last)), window, cx),
+            None => self.notify_user("Save the file first: it has no Git history yet", false, cx),
+        }
+    }
+
     /// The Local History window of a file, a folder (`is_dir`) or the project (`None`).
     fn open_history(&mut self, path: Option<PathBuf>, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(history) = self.local_history.clone() else {
@@ -2887,6 +2959,9 @@ impl Workspace {
             IdeAction::SplitMove => self.split_move(&SplitMove, window, cx),
             IdeAction::LocalHistory => self.local_history(&LocalHistory, window, cx),
             IdeAction::LocalHistoryProject => self.local_history_project(&LocalHistoryProject, window, cx),
+            IdeAction::GitFileHistory => self.git_file_history(&crate::actions::GitFileHistory, window, cx),
+            IdeAction::GitLinesHistory => self.git_lines_history(&crate::actions::GitLinesHistory, window, cx),
+            IdeAction::CheckForUpdates => crate::updater::check_now(cx),
             IdeAction::GitBlame => {
                 if let Some(editor) = self.pane().read(cx).active_editor() {
                     editor.update(cx, |e, cx| e.toggle_blame(cx));
@@ -4474,6 +4549,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_markdown_preview))
             .on_action(cx.listener(Self::show_problems_action))
             .on_action(cx.listener(Self::show_todo_action))
+            .on_action(cx.listener(Self::git_file_history))
+            .on_action(cx.listener(Self::git_lines_history))
             .on_action(cx.listener(Self::debug_resume))
             .on_action(cx.listener(Self::debug_step_over))
             .on_action(cx.listener(Self::debug_step_into))
@@ -4490,6 +4567,18 @@ impl Render for Workspace {
             .children(search_overlay)
             .when_some(self.run_form.as_ref().map(|(f, _)| f.clone()), |d, form| {
                 d.child(div().id("run-form-scrim").absolute().inset_0().occlude().flex().items_center().justify_center().bg(gpui::hsla(0., 0., 0., 0.45)).child(form))
+            })
+            .when_some(self.git_log_view.as_ref().map(|(v, _)| v.clone()), |d, view| {
+                d.child(
+                    div()
+                        .id("git-log-scrim")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .p(px(28.))
+                        .bg(gpui::hsla(0., 0., 0., 0.45))
+                        .child(div().size_full().rounded(px(10.)).overflow_hidden().bg(color(c::ISLAND)).border_1().border_color(color(c::POPUP_BORDER)).shadow_lg().child(view)),
+                )
             })
             .when_some(self.compare_view.as_ref().map(|(v, _)| v.clone()), |d, view| {
                 d.child(
