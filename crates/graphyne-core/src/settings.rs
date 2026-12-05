@@ -64,6 +64,9 @@ pub struct Settings {
     /// Look for a newer Graphyne on GitHub (at start and twice a day) and offer it.
     #[serde(rename = "updates.check")]
     pub check_updates: bool,
+    /// The catalog the Plugins page's Gallery reads (an extensions.json); empty: Graphyne's own.
+    #[serde(rename = "extensions.gallery_url")]
+    pub gallery_url: String,
     /// Shortcuts changed in Settings → Keymap: command id → its keystrokes ("ctrl-shift-k";
     /// an empty list leaves the command without one). Commands not listed keep their defaults.
     pub keymap: std::collections::BTreeMap<String, Vec<String>>,
@@ -86,6 +89,7 @@ impl Default for Settings {
             shell: "auto".into(),
             reopen_projects: true,
             check_updates: true,
+            gallery_url: String::new(),
             python_auto_env: true,
             python_uv: true,
             keymap: Default::default(),
@@ -109,6 +113,7 @@ impl Settings {
         if self.shell.trim().is_empty() {
             self.shell = "auto".into();
         }
+        self.gallery_url = self.gallery_url.trim().to_string();
         if !["off", "text", "all"].contains(&self.soft_wrap.as_str()) {
             self.soft_wrap = "text".into();
         }

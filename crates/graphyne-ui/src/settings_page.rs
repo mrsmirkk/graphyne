@@ -72,6 +72,9 @@ pub struct SettingsPage {
     /// Takes keystrokes before any shortcut acts on them while recording.
     intercept: Option<Subscription>,
     _query_sub: Subscription,
+    /// The address of the extension gallery's catalog.
+    gallery_url: Entity<TextInput>,
+    _gallery_sub: Subscription,
 }
 
 impl Focusable for SettingsPage {
@@ -88,7 +91,21 @@ impl SettingsPage {
             TextInputEvent::Cancel => input.update(cx, |i, cx| i.set_text("", cx)),
             _ => {}
         });
+        let url = app_settings::get(cx).gallery_url;
+        let gallery_url = cx.new(|cx| {
+            let mut input = TextInput::new("Graphyne's own catalog", cx);
+            input.set_text(url, cx);
+            input
+        });
+        let gallery_sub = cx.subscribe(&gallery_url, |_, _, ev: &TextInputEvent, cx| {
+            if let TextInputEvent::Changed(text) = ev {
+                let text = text.clone();
+                app_settings::update(cx, |s| s.gallery_url = text);
+            }
+        });
         Self {
+            gallery_url,
+            _gallery_sub: gallery_sub,
             focus_handle: cx.focus_handle(),
             shells: graphyne_terminal::available_shells(),
             picker: None,
@@ -778,8 +795,25 @@ impl Render for SettingsPage {
             .child(row(
                 false,
                 "Check for updates",
-                "Look for a newer Graphyne on GitHub at start and twice a day, and offer to install it. Check for Updates in the ☰ menu works either way.",
+                "Look for a newer Graphyne on GitHub, and for newer versions of installed extensions in the gallery, at start and twice a day. Check for Updates in the ☰ menu works either way.",
                 toggle("settings-updates", s.check_updates, |s, v| s.check_updates = v),
+            ))
+            .child(row(
+                false,
+                "Extension gallery",
+                "The catalog the Plugins page's Gallery reads: the address of an extensions.json. Empty: Graphyne's own; a team can keep its own.",
+                div()
+                    .flex()
+                    .items_center()
+                    .w(px(320.))
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(color(c::POPUP_BORDER))
+                    .bg(color(c::CANVAS))
+                    .child(div().flex_1().min_w(px(0.)).child(self.gallery_url.clone()))
+                    .into_any_element(),
             ));
 
         let keymap = self.keymap_section(&s, cx);

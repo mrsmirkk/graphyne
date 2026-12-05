@@ -59,6 +59,15 @@ fn curl(url: &str, to: &Path) -> Result<(), String> {
     Err(last)
 }
 
+/// Download `url` to `to` as it is, with nothing to check it against (a file the user pointed
+/// to themselves).
+pub fn fetch_unchecked(url: &str, to: &Path) -> Result<(), String> {
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    curl(url, to)
+}
+
 /// The body of `url` (an API answer or a checksum file: small) with the system's curl.
 pub fn get_text(url: &str, headers: &[&str]) -> Result<String, String> {
     let mut cmd = hidden(&system_tool("curl"));

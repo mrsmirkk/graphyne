@@ -132,17 +132,77 @@ pub fn inspect(path: &Path, plugins_dir: &Path) -> Result<Package, String> {
     })
 }
 
-/// Copy the package into `plugins/<id>`. An installed version goes to the Recycle Bin first.
-pub fn install(pkg: &Package, plugins_dir: &Path) -> Result<PathBuf, String> {
+/// The plugins folder's place for files of replaced versions that were still in use (a loaded
+/// grammar library); emptied at the next start. Not an extension: it has no init.lua.
+const ASIDE: &str = ".old-versions";
+
+/// What `install` did.
+pub struct Installed {
+    pub dest: PathBuf,
+    /// The replaced version had files in use (a loaded grammar library): they were set aside,
+    /// and the new ones are loaded after a restart.
+    pub restart_needed: bool,
+}
+
+/// Copy the package into `plugins/<id>`. An installed version goes to the Recycle Bin first —
+/// or, when a file of it is in use (Windows keeps a loaded grammar library from moving with its
+/// folder, but lets it be renamed), into `plugins/.old-versions` until the next start.
+pub fn install(pkg: &Package, plugins_dir: &Path) -> Result<Installed, String> {
+    // The unpacked zip goes either way.
+    let result = put_in_place(pkg, plugins_dir);
+    discard(pkg);
+    result
+}
+
+fn put_in_place(pkg: &Package, plugins_dir: &Path) -> Result<Installed, String> {
     std::fs::create_dir_all(plugins_dir).map_err(|e| format!("{}: {e}", plugins_dir.display()))?;
     let dest = plugins_dir.join(&pkg.id);
+    let mut restart_needed = false;
     if dest.exists() {
-        graphyne_core::fs_ops::move_to_trash(&dest).map_err(|e| format!("moving the installed version to the Recycle Bin: {e}"))?;
+        if let Err(trash) = graphyne_core::fs_ops::move_to_trash(&dest) {
+            log::info!("{}: the Recycle Bin can't take it ({trash}); setting it aside", dest.display());
+            set_aside(&dest, plugins_dir, &pkg.id).map_err(|e| format!("the installed version can't be moved away: {e}"))?;
+            restart_needed = true;
+        }
     }
-    let copied = graphyne_core::fs_ops::copy_dir(&pkg.root, &dest);
-    discard(pkg);
-    copied.map_err(|e| format!("copying into {}: {e}", dest.display()))?;
-    Ok(dest)
+    graphyne_core::fs_ops::copy_dir(&pkg.root, &dest).map_err(|e| format!("copying into {}: {e}", dest.display()))?;
+    Ok(Installed { dest, restart_needed })
+}
+
+/// Move every file of `dir` (renaming works on a loaded library) into a folder of its own in
+/// `plugins/.old-versions`, then remove `dir`. Anything failing puts the moved files back.
+fn set_aside(dir: &Path, plugins_dir: &Path, id: &str) -> std::io::Result<()> {
+    let aside = plugins_dir.join(ASIDE).join(format!("{id}-{}-{}", std::process::id(), STAGING.fetch_add(1, Ordering::Relaxed)));
+    fn walk(from: &Path, to: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let path = entry?.path();
+            let target = to.join(path.file_name().unwrap_or_default());
+            if path.is_dir() {
+                walk(&path, &target, moved)?;
+            } else {
+                std::fs::rename(&path, &target)?;
+                moved.push((path, target));
+            }
+        }
+        Ok(())
+    }
+    let mut moved = Vec::new();
+    let result = walk(dir, &aside, &mut moved).and_then(|_| std::fs::remove_dir_all(dir));
+    if result.is_err() {
+        for (from, to) in moved.iter().rev() {
+            if let Some(parent) = from.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::rename(to, from);
+        }
+    }
+    result
+}
+
+/// Remove what replaced versions left in use the last time (at start).
+pub fn clean_up(plugins_dir: &Path) {
+    let _ = std::fs::remove_dir_all(plugins_dir.join(ASIDE));
 }
 
 /// Remove the unpacked zip (after installing or cancelling).
@@ -179,7 +239,7 @@ mod tests {
         let pkg = inspect(&base.join("download"), &plugins).unwrap();
         assert_eq!((pkg.id.as_str(), pkg.version.as_deref(), pkg.replaces.clone()), ("nord-theme", Some("1.1.0"), None));
         assert_eq!(pkg.requested, vec!["io"]);
-        let dest = install(&pkg, &plugins).unwrap();
+        let dest = install(&pkg, &plugins).unwrap().dest;
         assert!(dest.join("themes").join("x.json").is_file());
         assert!(src.join("init.lua").is_file(), "the source folder is left as it was");
 
@@ -189,6 +249,17 @@ mod tests {
         assert!(inspect(&dest, &plugins).is_err(), "already in the plugins folder");
         std::fs::remove_file(src.join("init.lua")).unwrap();
         assert!(inspect(&src, &plugins).unwrap_err().contains("init.lua"));
+
+        // What the Recycle Bin can't take is set aside (no init.lua at its top: not an extension)
+        // and goes at the next start.
+        set_aside(&dest, &plugins, "nord-theme").unwrap();
+        assert!(!dest.exists());
+        let aside: Vec<PathBuf> = std::fs::read_dir(plugins.join(ASIDE)).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(aside.len(), 1);
+        assert!(aside[0].join("themes").join("x.json").is_file() && aside[0].join("init.lua").is_file());
+        assert!(!plugins.join(ASIDE).join("init.lua").exists());
+        clean_up(&plugins);
+        assert!(!plugins.join(ASIDE).exists());
         std::fs::remove_dir_all(&base).ok();
     }
 }

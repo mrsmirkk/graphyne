@@ -82,3 +82,12 @@ copy target\release\graphyne_zig_grammar.dll ..\zig.dll
 
 The release script (`packaging\package-windows.ps1`) does this for every extension that has a
 `grammar/` folder.
+
+## Publishing in the gallery
+
+The Gallery on the Plugins page reads the catalog at
+[mrsmirkk/graphyne-extensions](https://github.com/mrsmirkk/graphyne-extensions): zip your extension
+(its folder inside), publish the zip at a permanent https address and add an entry in a pull
+request — its README has the format and the checks. A native library is built per platform, so an
+extension with a grammar has a zip per platform. For the examples here,
+`packaging\package-extension.ps1 -Name zig` builds the zip and prints its SHA-256.

@@ -26,6 +26,7 @@ mod lua_bridge;
 mod markdown_preview;
 mod merge_view;
 mod panels;
+mod gallery;
 mod plugin_install;
 mod plugins_page;
 mod problems_panel;
@@ -105,6 +106,9 @@ pub fn run() {
         cx.on_action(|_: &actions::Quit, cx| quit_app(cx));
         cx.on_action(|_: &actions::CheckForUpdates, cx| updater::check_now(cx));
         updater::init(cx);
+        gallery::init(cx);
+        let plugins_dir = lua_bridge::snapshot(cx).plugins_dir;
+        cx.background_spawn(async move { plugin_install::clean_up(&plugins_dir) }).detach();
         cx.observe_keystrokes(|ev, _, _| {
             log::trace!(
                 "keystroke {:?} char {:?} mods {:?} -> action {:?} ctx {:?}",

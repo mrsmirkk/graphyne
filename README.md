@@ -64,7 +64,8 @@ single portable `.exe`.
 - **Picks up where you left off** — open tabs, cursors, scroll positions, folded code, panels and
   window placement come back on the next launch.
 - **Extensible with LuaJIT** — themes, new languages (with tree-sitter highlighting), shortcuts
-  and panels, in a sandbox with explicit permissions.
+  and panels, in a sandbox with explicit permissions; installed and updated from the
+  [gallery](https://github.com/mrsmirkk/graphyne-extensions) in one click.
 
 ## Screenshots
 
@@ -449,7 +450,7 @@ single portable `.exe`.
   - separate **interface, editor and terminal fonts** — any installed font, picked from a
     searchable list;
   - font sizes, usage / inlay hints, autosave and its delay, terminal shell, reopening projects on
-    launch, checking for updates, Python project set-up;
+    launch, checking for updates, Python project set-up, the extension gallery's catalog;
   - a **Keymap**: about 65 commands with their shortcuts, searchable by name or by keys. Click a
     shortcut to record a new one, `+` adds another, `×` removes it. A shortcut another command
     already uses is flagged, with a button to take it away from there; changed commands can be
@@ -460,7 +461,6 @@ single portable `.exe`.
 Planned, roughly in this order:
 
 - [ ] **macOS and Linux** builds (GPUI supports both; Graphyne isn't tested there yet).
-- [ ] An extension gallery (install from a URL).
 
 Have an idea? Open an issue.
 
@@ -546,14 +546,28 @@ lockers and chat apps); then it never reaches Graphyne. Give the command other k
 
 An extension is a folder in `plugins\` next to `graphyne.exe` with a `plugin.json` and an
 `init.lua`. Graphyne picks up new and changed extensions immediately — no restart. The
-**Plugins** page (the `+` in the left panel, or the main menu) lists them, turns them on and off and
-manages their permissions.
+**Plugins** page (the `+` in the left panel, or the main menu ⚙) lists them, turns them on and off
+and manages their permissions.
 
-**Install from file…** / **From folder…** on that page install one from a `.zip` (a download of
-the folder, a GitHub "Download ZIP" too) or a folder: Graphyne shows its name, version, author and
-the permissions it asks for — all off unless you tick them — and copies it in only when you click
-Install. Installing it again updates it (the old version goes to the Recycle Bin; what you allowed
-stays).
+**The Gallery** tab of that page lists the extensions of the catalog at
+[mrsmirkk/graphyne-extensions](https://github.com/mrsmirkk/graphyne-extensions) — what each asks
+for (`native` in red), its size and source — with **Install** and a search. Graphyne downloads the
+package for this computer, checks it against the SHA-256 in the catalog and its `plugin.json`
+against the entry (the same name, version and permissions), then shows what it asks for before
+anything is installed. Newer versions of installed extensions are looked for at start and twice a
+day (Settings → Check for updates): a dot on the ⚙, "updates for …" next to Plugins in its menu,
+**Update to …** on the extension's card. An update that asks for nothing new goes in at once; one
+that asks for a new permission is shown first, the new permission marked and off. A grammar
+library in use is set aside, and its new version is loaded after a restart (**Restart now**). A
+Graphyne update never takes back an extension updated since. Settings → **Extension gallery**
+points Graphyne at another catalog in the same format (a team's own); adding an extension to ours
+is a pull request — see its README.
+
+**Install from file…**, **From folder…** and **From URL…** on that page install one from a `.zip`
+(a download of the folder, a GitHub "Download ZIP" too), a folder or the https address of a `.zip`:
+Graphyne shows its name, version, author and the permissions it asks for — all off unless you tick
+them — and copies it in only when you click Install. Installing it again updates it (the old
+version goes to the Recycle Bin; what you allowed stays).
 
 ```lua
 -- plugins/hello/init.lua
@@ -574,8 +588,9 @@ edit the open file. They run in a LuaJIT sandbox: no `os.execute`, `io.popen`, F
 `require` only sees the extension's own folder — anything more (`os`, `io`, `ffi`, or loading a
 native grammar library) needs a permission the user grants on the Plugins page.
 
-Two examples ship with Graphyne: the **Nord** theme and the **Zig** language with a tree-sitter
-grammar — see [`extensions/`](extensions) and the [extension guide](extensions/README.md).
+Two examples ship with Graphyne and are in the gallery: the **Nord** theme and the **Zig**
+language with a tree-sitter grammar — see [`extensions/`](extensions) and the
+[extension guide](extensions/README.md).
 
 Your own `~/.config/graphyne/init.lua` runs at start-up and on every save, with the full Lua API and
 no sandbox.
@@ -599,6 +614,8 @@ cargo test --workspace         # unit tests of all crates
 **Release package:** `powershell -ExecutionPolicy Bypass -File packaging\package-windows.ps1`
 builds the release, compiles the example extensions' grammars, and writes
 `dist\Graphyne-<version>-windows-x64.zip` with the license, third-party notices and a user guide.
+`packaging\package-extension.ps1 -Name zig` packages one example extension for the gallery
+(`dist\extensions\`, with its SHA-256 and what goes into the catalog entry).
 
 The C runtime is linked statically (`.cargo/config.toml`), so the executable runs without the
 Visual C++ Redistributable.

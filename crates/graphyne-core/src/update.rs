@@ -178,6 +178,29 @@ pub fn install(from: &Path, to: &Path) -> Result<usize, String> {
     if !files.iter().any(|f| f.as_path() == Path::new(exe_name())) {
         return Err(format!("the package has no {}", exe_name()));
     }
+    // An extension the package brings that is here in the same or a newer version (updated
+    // from the gallery since) stays as it is.
+    let version = |dir: &Path| {
+        let text = std::fs::read_to_string(dir.join("plugin.json")).ok()?;
+        let v = serde_json::from_str::<serde_json::Value>(&text).ok()?["version"].as_str()?.trim().to_string();
+        semver::Version::parse(&v).ok()
+    };
+    let kept: std::collections::BTreeSet<std::ffi::OsString> = files
+        .iter()
+        .filter_map(|f| {
+            let mut parts = f.components();
+            let (first, id) = (parts.next()?, parts.next()?);
+            (first.as_os_str() == "plugins" && parts.next().is_some()).then(|| id.as_os_str().to_os_string())
+        })
+        .filter(|id| {
+            let (here, theirs) = (version(&to.join("plugins").join(id)), version(&from.join("plugins").join(id)));
+            matches!((here, theirs), (Some(here), Some(theirs)) if here >= theirs)
+        })
+        .collect();
+    files.retain(|f| {
+        let mut parts = f.components();
+        !(parts.next().is_some_and(|c| c.as_os_str() == "plugins") && parts.next().is_some_and(|id| kept.contains(id.as_os_str())))
+    });
     // A folder Graphyne can't write to (Program Files) fails here, before anything changed.
     let probe = to.join(".graphyne-update-probe");
     std::fs::write(&probe, b"").map_err(|e| format!("Graphyne can't write to {}: {e}", to.display()))?;
@@ -309,6 +332,20 @@ mod tests {
         assert!(!app.join("graphyne.exe.old-update").exists());
         assert!(!app.join("plugins/zig/grammar.dll.old-update").exists());
         assert_eq!(read("plugins/mine/init.lua"), "mine");
+
+        // Zig updated from the gallery (0.2.0) isn't taken back by the package's 0.1.0; the theme
+        // in a newer version than the one here is replaced.
+        for (dir, zig, nord) in [(&pkg, "0.1.0", "1.1.0"), (&app, "0.2.0", "1.0.0")] {
+            for (id, v) in [("zig", zig), ("nord-theme", nord)] {
+                std::fs::create_dir_all(dir.join("plugins").join(id)).unwrap();
+                std::fs::write(dir.join("plugins").join(id).join("plugin.json"), format!(r#"{{ "version": "{v}" }}"#)).unwrap();
+                std::fs::write(dir.join("plugins").join(id).join("init.lua"), format!("{id} {v}")).unwrap();
+            }
+        }
+        // exe, README, nord-theme's two files: 4.
+        assert_eq!(install(&pkg, &app).unwrap(), 4);
+        assert_eq!(read("plugins/zig/init.lua"), "zig 0.2.0");
+        assert_eq!(read("plugins/nord-theme/init.lua"), "nord-theme 1.1.0");
 
         // A package without graphyne.exe changes nothing.
         std::fs::remove_file(pkg.join("graphyne.exe")).unwrap();

@@ -53,6 +53,11 @@ pub fn snapshot(cx: &App) -> Snapshot {
     Snapshot { plugins: st.plugins.clone(), notes: st.notes.clone(), plugins_dir: st.host.plugins_dir(), init_file: st.host.init_file() }
 }
 
+/// The installed extensions (as the last load found them).
+pub fn plugins(cx: &App) -> &[PluginInfo] {
+    cx.try_global::<LuaState>().map(|st| st.plugins.as_slice()).unwrap_or_default()
+}
+
 fn save_state(cx: &mut App) {
     let st = cx.global::<LuaState>();
     if let Err(e) = st.state.save(&st.host.dirs().config) {

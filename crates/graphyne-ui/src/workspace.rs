@@ -586,6 +586,9 @@ impl Workspace {
         if let Some(updater) = crate::updater::get(cx) {
             subs.push(cx.observe(&updater, |_, _, cx| cx.notify()));
         }
+        if let Some(gallery) = crate::gallery::get(cx) {
+            subs.push(cx.observe(&gallery, |_, _, cx| cx.notify()));
+        }
 
         let mut ws = Self {
             focus_handle: cx.focus_handle(),
@@ -3614,11 +3617,18 @@ impl Workspace {
                     )
                     .when(self.unread, |d| d.child(div().absolute().top(px(6.)).right(px(6.)).size(px(6.)).rounded_full().bg(color(c::ACCENT)))),
             )
-            .child(
-                title_button("settings", Icon::Settings, if self.menu == Some(Menu::App) { color(c::TEXT) } else { tint })
-                    .when(self.menu != Some(Menu::App), |b| b.tooltip(tooltip("Main Menu", None)))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::App, cx))),
-            )
+            .child({
+                // Installed extensions with a newer version in the gallery: a dot, like the bell's.
+                let plugin_updates = !crate::gallery::updates(cx).is_empty();
+                div()
+                    .relative()
+                    .child(
+                        title_button("settings", Icon::Settings, if self.menu == Some(Menu::App) { color(c::TEXT) } else { tint })
+                            .when(self.menu != Some(Menu::App), |b| b.tooltip(tooltip(if plugin_updates { "Main Menu — extension updates in Plugins" } else { "Main Menu" }, None)))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::App, cx))),
+                    )
+                    .when(plugin_updates, |d| d.child(div().absolute().top(px(6.)).right(px(6.)).size(px(6.)).rounded_full().bg(color(c::ACCENT))))
+            })
             .when(!cfg!(target_os = "macos"), |d| d.child(div().w(px(8.))).child(caption_buttons(window.is_maximized(), cx)));
 
         div()
@@ -4154,6 +4164,12 @@ impl Workspace {
             this.menu = None;
             this.close_project(window, cx);
         }));
+        // Installed extensions with a newer version in the gallery.
+        let plugin_updates: Option<SharedString> = match crate::gallery::updates(cx).as_slice() {
+            [] => None,
+            [one] => Some(format!("update for {one}").into()),
+            many => Some(format!("updates for {} extensions", many.len()).into()),
+        };
         let panel = div()
             .id("menu")
             .occlude()
@@ -4381,7 +4397,7 @@ impl Workspace {
                 })))
                 .child(open_folder)
                 .child(close_project)
-                .child(item("menu-plugins", "Plugins".into(), None, None).on_click(cx.listener(|this, _, window, cx| {
+                .child(item("menu-plugins", "Plugins".into(), plugin_updates, None).on_click(cx.listener(|this, _, window, cx| {
                     this.menu = None;
                     this.pane().update(cx, |p, cx| p.open_plugins_page(window, cx));
                     cx.notify();
