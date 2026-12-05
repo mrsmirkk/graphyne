@@ -102,7 +102,9 @@ impl Updater {
             _ => {}
         }
         self.phase = Phase::Checking;
-        self.card = manual;
+        // The automatic check never takes away a card that is up: it may be the answer to a
+        // Check for Updates a moment ago ("Graphyne is up to date"), still being read.
+        self.card |= manual;
         cx.notify();
         let work = cx.background_spawn(async { update::check() });
         self._work = Some(cx.spawn(async move |this, cx| {
@@ -110,7 +112,7 @@ impl Updater {
             this.update(cx, |u, cx| {
                 match found {
                     Ok(Some(release)) => {
-                        u.card = manual || u.dismissed.as_deref() != Some(release.version.as_str());
+                        u.card = u.card || manual || u.dismissed.as_deref() != Some(release.version.as_str());
                         u.phase = Phase::Available(release);
                     }
                     Ok(None) => u.phase = Phase::UpToDate,
