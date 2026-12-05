@@ -53,7 +53,8 @@ single portable `.exe`.
 - **Code insight in one click** — open a PHP, Ruby, C#, Java, Kotlin or Scala file without a
   language server and Graphyne offers to install one into its own folder.
 - **Git, the visual way** — pull, push and branches from the title bar, a branch graph,
-  side-by-side diffs with word-level highlights, commits of selected changes only, blame.
+  side-by-side diffs with word-level highlights, commits of selected changes only, blame, the
+  history of a file or of a few lines, tags, interactive rebase.
 - **Databases built in** — SQLite, PostgreSQL and MySQL / MariaDB: a schema browser, an SQL
   console, a fast data grid with editing, export and CSV import, SSH tunnels; passwords stay in
   the Windows Credential Manager.
@@ -316,16 +317,34 @@ single portable `.exe`.
   optional message. **Stashes** below the changes: Apply, Pop or Drop on hover; click one for its
   files, and a file for its changes side by side. A stash that conflicts with newer commits marks
   the files `C` for the merge window and is kept.
+- **A commit's changes**: click a commit in **History** for its message and files; a file shows
+  what the commit did to it side by side (`↑` `↓` go through the files).
+- **History of a file**: right-click a file in the tree → **Git History**, or Search Everywhere →
+  "History of This File" for the file in the editor. The commits that changed it, following
+  renames; each shows the file before and after it.
+- **History of the selected lines** (`Alt+Shift+H`): only the commits that changed those lines
+  (the line with the caret when nothing is selected).
 - **Cherry-pick**: right-click a commit in **History** → Cherry-Pick copies it onto the current
   branch (conflicts stop it like a merge: Continue or Abort); Copy Hash is there too.
+- **Tags**: right-click a commit in **History** → **New Tag…** (a name, and a message for an
+  annotated tag). Tags show as yellow labels in History; the same menu pushes a tag to the
+  remote or deletes it here.
+- **Interactive rebase**: right-click a commit in **History** → **Interactive Rebase From
+  Here…**. The commits from it to the newest, oldest at the top: **Pick** keeps one, **Reword**
+  gives it a new first line (the rest of the message stays), **Squash** and **Fixup** join it
+  into the commit above (with or without its own message), **Drop** leaves it out; the arrows or
+  `Alt+↑` / `Alt+↓` move it (keys `P` `R` `S` `F` `D` set the action). Local changes are put
+  away and back. It warns when the commits are on the remote already (a plain push is rejected
+  after rewriting them). Conflicts stop it like any rebase: resolve, then Continue or Abort.
+  Merges in between aren't rewritten: Graphyne says so instead.
 - **Compare with Current**: the compare button of a branch in the branches popup. A window
   lists the commits only that branch has, the ones only the current branch has, and the files
   that differ; a file shows its two versions side by side (`↑` `↓` go through them).
 - **Annotate with Git Blame** (Search Everywhere → "blame"): who last changed each line and
   when, with the commit on hover.
-- Pull, push, branch switching, rollback, stash, cherry-pick and blame run your installed `git`:
-  your credential manager, SSH keys and hooks apply. Reading status and history and committing
-  work without it.
+- Pull, push, branch switching, rollback, stash, cherry-pick, tags, rebase, blame and the
+  histories run your installed `git`: your credential manager, SSH keys and hooks apply. Reading
+  status and history and committing work without it.
 - **Side-by-side diff** with changed words highlighted and horizontal scrolling.
 - **Partial commits**: tick the blocks to include in the next commit.
 - Change markers in the gutter, with a popup to view or roll back a change.
@@ -471,6 +490,7 @@ Windows' order). `GRAPHYNE_STARTUP_TRACE=1` prints where start-up time goes.
 | Back / forward | `Ctrl+Alt+←` / `Ctrl+Alt+→` (also `Alt+←` / `Alt+→`) |
 | Rename, find usages, reformat code | `Shift+F6`, `Alt+F7`, `Ctrl+Alt+L` |
 | Git: pull | `Ctrl+T` (push, fetch, branches and blame: Search Everywhere, or bind them in Keymap) |
+| Git: history of the selected lines | `Alt+Shift+H` |
 | Add next occurrence / remove it / select all (several carets) | `Alt+J` / `Alt+Shift+J` / `Ctrl+Alt+Shift+J`; `Alt+click` adds a caret |
 | Extend / shrink selection | `Ctrl+W` / `Ctrl+Shift+W` |
 | Fold / unfold block (all: add `Shift`) | `Ctrl+-` / `Ctrl+=` |
