@@ -172,7 +172,10 @@ pub struct CommitInfo {
     pub author: String,
     /// Unix seconds.
     pub time: i64,
+    /// Branches pointing here.
     pub refs: Vec<String>,
+    /// Tags on this commit.
+    pub tags: Vec<String>,
     pub parent_ids: Vec<String>,
 }
 
@@ -210,14 +213,18 @@ pub fn log(root: &Path, limit: usize) -> Result<Vec<CommitInfo>> {
             }
         }
     }
-    // Map commit id -> branch / tag names. A branch names its commit directly; only tags
-    // (annotated ones point at a tag object) are peeled.
+    // Map commit id -> branch names and tag names. A branch names its commit directly; only
+    // tags (annotated ones point at a tag object) are peeled.
     let mut ref_names: std::collections::HashMap<git2::Oid, Vec<String>> = Default::default();
+    let mut tag_names: std::collections::HashMap<git2::Oid, Vec<String>> = Default::default();
     if let Ok(refs) = repo.references() {
         for r in refs.flatten() {
             let Some(name) = r.shorthand().map(str::to_string) else { continue };
-            let target = if r.is_tag() { r.peel_to_commit().ok().map(|c| c.id()) } else { r.target() };
-            if let Some(target) = target {
+            if r.is_tag() {
+                if let Ok(c) = r.peel_to_commit() {
+                    tag_names.entry(c.id()).or_default().push(name);
+                }
+            } else if let Some(target) = r.target() {
                 ref_names.entry(target).or_default().push(name);
             }
         }
@@ -234,6 +241,7 @@ pub fn log(root: &Path, limit: usize) -> Result<Vec<CommitInfo>> {
             author: commit.author().name().unwrap_or("unknown").to_string(),
             time: commit.time().seconds(),
             refs: ref_names.remove(&oid).unwrap_or_default(),
+            tags: tag_names.remove(&oid).unwrap_or_default(),
             parent_ids: commit.parent_ids().map(|p| p.to_string()).collect(),
         });
     }
@@ -772,6 +780,7 @@ mod tests {
             author: String::new(),
             time: 0,
             refs: Vec::new(),
+            tags: Vec::new(),
             parent_ids: parents.iter().map(|p| p.to_string()).collect(),
         }
     }

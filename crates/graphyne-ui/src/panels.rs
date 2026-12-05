@@ -38,6 +38,8 @@ pub enum PanelEvent {
     CherryPick(String, String),
     /// History: show what this commit changed.
     ShowCommit(String),
+    /// Run a Git command (from the History tab: tags).
+    RunOp(GitOp),
     /// A [`GitOp`] finished (the branch list may have changed).
     GitOpDone,
 }
@@ -60,6 +62,10 @@ pub enum GitOp {
     ApplyStash { index: usize, pop: bool },
     DropStash(usize),
     CherryPick { id: String, summary: String },
+    /// A tag on commit `id`: annotated when `message` isn't empty.
+    CreateTag { name: String, id: String, message: String },
+    DeleteTag(String),
+    PushTag(String),
 }
 
 impl GitOp {
@@ -83,6 +89,9 @@ impl GitOp {
                 let short: String = summary.chars().take(40).collect();
                 format!("Cherry-picking {} {short}…", &id[..7.min(id.len())])
             }
+            GitOp::CreateTag { name, .. } => format!("Creating tag {}…", name.trim()),
+            GitOp::DeleteTag(name) => format!("Deleting tag {name}…"),
+            GitOp::PushTag(name) => format!("Pushing tag {name}…"),
         }
     }
 
@@ -95,7 +104,7 @@ impl GitOp {
     }
 
     fn needs_remote(&self) -> bool {
-        matches!(self, GitOp::Fetch | GitOp::Pull | GitOp::Push)
+        matches!(self, GitOp::Fetch | GitOp::Pull | GitOp::Push | GitOp::PushTag(_))
     }
 }
 
@@ -769,6 +778,9 @@ impl GitPanel {
                         GitOp::ApplyStash { index, pop } => cli::stash_apply(&root, index, pop),
                         GitOp::DropStash(index) => cli::stash_drop(&root, index),
                         GitOp::CherryPick { id, .. } => cli::cherry_pick(&root, &id),
+                        GitOp::CreateTag { name, id, message } => cli::create_tag(&root, &name, &id, &message),
+                        GitOp::DeleteTag(name) => cli::delete_tag(&root, &name),
+                        GitOp::PushTag(name) => cli::push_tag(&root, info.remote.as_deref().unwrap_or("origin"), &name),
                     }
                 })
                 .await;
@@ -776,7 +788,7 @@ impl GitPanel {
                 this.op = None;
                 match result {
                     Ok(msg) => {
-                        if op.needs_remote() || matches!(op, GitOp::ContinueMerge { .. } | GitOp::AbortMerge(_) | GitOp::CherryPick { .. }) {
+                        if op.needs_remote() || matches!(op, GitOp::ContinueMerge { .. } | GitOp::AbortMerge(_) | GitOp::CherryPick { .. } | GitOp::CreateTag { .. } | GitOp::DeleteTag(_)) {
                             cx.emit(PanelEvent::Notify(msg.clone(), false));
                         }
                         if matches!(op, GitOp::Stash(_)) {
@@ -1841,6 +1853,17 @@ pub struct HistoryPanel {
     loaded: bool,
     /// Right-click menu of a commit: its index and where.
     menu: Option<(usize, Point<Pixels>)>,
+    tag_form: Option<TagForm>,
+}
+
+/// New Tag…: a name and an optional message (an annotated tag) for a commit.
+struct TagForm {
+    id: String,
+    short_id: String,
+    position: Point<Pixels>,
+    name: Entity<TextInput>,
+    message: Entity<TextInput>,
+    _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<PanelEvent> for HistoryPanel {}
@@ -1853,7 +1876,7 @@ const HISTORY_ROW_H: f32 = 44.;
 
 impl HistoryPanel {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let mut p = Self { root, commits: Rc::default(), graph: Rc::default(), loaded: false, menu: None };
+        let mut p = Self { root, commits: Rc::default(), graph: Rc::default(), loaded: false, menu: None, tag_form: None };
         p.refresh(cx);
         p
     }
@@ -1881,6 +1904,85 @@ impl HistoryPanel {
 }
 
 impl HistoryPanel {
+    fn open_tag_form(&mut self, ix: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cm) = self.commits.get(ix) else { return };
+        let name = cx.new(|cx| TextInput::new("Tag name (v1.0)", cx));
+        let message = cx.new(|cx| TextInput::new("Message (optional: an annotated tag)", cx));
+        let on_input = |this: &mut Self, _: &Entity<TextInput>, ev: &TextInputEvent, _: &mut Window, cx: &mut Context<Self>| match ev {
+            TextInputEvent::Submit => this.submit_tag(cx),
+            TextInputEvent::Cancel => {
+                this.tag_form = None;
+                cx.notify();
+            }
+            _ => {}
+        };
+        let subs = vec![cx.subscribe_in(&name, window, on_input), cx.subscribe_in(&message, window, on_input)];
+        window.focus(&name.focus_handle(cx));
+        self.tag_form = Some(TagForm { id: cm.id.clone(), short_id: cm.short_id.clone(), position, name, message, _subs: subs });
+        cx.notify();
+    }
+
+    fn submit_tag(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &self.tag_form else { return };
+        let name = form.name.read(cx).text().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let op = GitOp::CreateTag { name, id: form.id.clone(), message: form.message.read(cx).text().to_string() };
+        self.tag_form = None;
+        cx.emit(PanelEvent::RunOp(op));
+        cx.notify();
+    }
+
+    fn render_tag_form(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let form = self.tag_form.as_ref()?;
+        let field = |input: Entity<TextInput>| div().flex().items_center().h(px(28.)).px(px(8.)).rounded(px(5.)).bg(color(c::CANVAS)).border_1().border_color(color(c::BORDER)).child(input);
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .px(px(12.))
+                .rounded(px(6.))
+                .border_1()
+                .cursor_pointer()
+                .text_size(px(theme::UI_SMALL))
+                .when(primary, |d| d.bg(color(c::ACCENT)).border_color(color(c::ACCENT)).text_color(color(0xFFFFFF)).hover(|s| s.bg(color(0x5294F7))))
+                .when(!primary, |d| d.border_color(color(c::POPUP_BORDER)).text_color(color(c::TEXT)).hover(|s| s.bg(color(c::HOVER))))
+                .child(label)
+        };
+        let panel = div()
+            .id("tag-form")
+            .occlude()
+            .w(px(300.))
+            .p(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .rounded(px(8.))
+            .bg(color(c::POPUP))
+            .border_1()
+            .border_color(color(c::POPUP_BORDER))
+            .shadow_lg()
+            .font_family(theme::fonts().ui)
+            .text_size(px(theme::UI_SMALL))
+            .child(div().flex().items_center().gap(px(6.)).child(icon(Icon::Tag, 13., color(c::YELLOW))).child(div().text_color(color(c::TEXT)).font_weight(gpui::FontWeight::MEDIUM).child(format!("New tag on {}", form.short_id))))
+            .child(field(form.name.clone()))
+            .child(field(form.message.clone()))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(button("tag-create", "Create", true).on_click(cx.listener(|this, _, _, cx| this.submit_tag(cx))))
+                    .child(button("tag-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.tag_form = None;
+                        cx.notify();
+                    }))),
+            );
+        Some(deferred(anchored().position(form.position).snap_to_window_with_margin(px(8.)).child(panel)).with_priority(2))
+    }
+
     /// A commit's menu: cherry-pick it, copy its hash.
     fn render_menu(&self, ix: usize, position: Point<Pixels>, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let cm = self.commits.get(ix)?.clone();
@@ -1926,6 +2028,25 @@ impl HistoryPanel {
                     cx.notify();
                 }
             })))
+            .child(item("history-new-tag", "New Tag…".into(), Icon::Tag).on_click(cx.listener(move |this, _, window, cx| {
+                this.menu = None;
+                this.open_tag_form(ix, position, window, cx);
+            })))
+            .children(cm.tags.iter().enumerate().flat_map(|(t, tag)| {
+                let (push, delete) = (tag.clone(), tag.clone());
+                [
+                    item("history-push-tag", format!("Push Tag {tag}"), Icon::ArrowUp).id(("history-push-tag", t)).on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        cx.emit(PanelEvent::RunOp(GitOp::PushTag(push.clone())));
+                        cx.notify();
+                    })),
+                    item("history-delete-tag", format!("Delete Tag {tag}"), Icon::Trash).id(("history-delete-tag", t)).on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        cx.emit(PanelEvent::RunOp(GitOp::DeleteTag(delete.clone())));
+                        cx.notify();
+                    })),
+                ]
+            }))
             .child(item("history-cherry-pick", "Cherry-Pick".into(), Icon::Commit).tooltip(tooltip("Copy this commit's changes onto the current branch as a new commit", None)).on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = None;
                 cx.emit(PanelEvent::CherryPick(id.clone(), summary.clone()));
@@ -2070,6 +2191,21 @@ impl Render for HistoryPanel {
                                                         .text_size(px(10.5))
                                                         .child(r.clone())
                                                 }))
+                                                .children(cm.tags.iter().take(2).map(|t| {
+                                                    div()
+                                                        .flex()
+                                                        .flex_none()
+                                                        .items_center()
+                                                        .gap(px(3.))
+                                                        .max_w(px(120.))
+                                                        .px(px(5.))
+                                                        .rounded(px(4.))
+                                                        .bg(color_a(c::YELLOW, 0.15))
+                                                        .text_color(color(c::YELLOW))
+                                                        .text_size(px(10.5))
+                                                        .child(icon(Icon::Tag, 10., color(c::YELLOW)))
+                                                        .child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(t.clone()))
+                                                }))
                                                 .child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(color(c::TEXT)).child(cm.summary.clone())),
                                         )
                                         .child(
@@ -2089,6 +2225,7 @@ impl Render for HistoryPanel {
                 .size_full(),
             )
             .when_some(self.menu.and_then(|(ix, pos)| self.render_menu(ix, pos, cx)), |d, m| d.child(m))
+            .when_some(self.render_tag_form(cx), |d, f| d.child(f))
             .into_any_element()
     }
 }

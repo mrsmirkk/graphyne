@@ -449,6 +449,32 @@ pub fn file_at(root: &Path, rev: &str, rel: &str) -> Option<String> {
     run(root, &["show", &format!("{rev}:{rel}")], None).ok()
 }
 
+/// `git tag`: a lightweight tag on commit `id`, or an annotated one when `message` isn't
+/// empty.
+pub fn create_tag(root: &Path, name: &str, id: &str, message: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.starts_with('-') {
+        return Err(anyhow!("Type a tag name (v1.0, release-2)"));
+    }
+    if message.trim().is_empty() {
+        run(root, &["tag", name, id], None)?;
+    } else {
+        run(root, &["tag", "-a", name, "-m", message.trim(), id], None)?;
+    }
+    Ok(format!("Created tag {name}"))
+}
+
+pub fn delete_tag(root: &Path, name: &str) -> Result<String> {
+    run(root, &["tag", "-d", name], None)?;
+    Ok(format!("Deleted tag {name}"))
+}
+
+/// Send one tag to `remote`.
+pub fn push_tag(root: &Path, remote: &str, name: &str) -> Result<String> {
+    run(root, &["push", remote, &format!("refs/tags/{name}")], None)?;
+    Ok(format!("Pushed tag {name} to {remote}"))
+}
+
 /// A file a commit changed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChangedFile {
@@ -761,6 +787,48 @@ filename a.txt
         let first = commit_details(&dir, &h[3].entry.id).unwrap();
         assert_eq!(first.files.iter().map(|f| (f.path.as_str(), f.kind)).collect::<Vec<_>>(), [("old.rs", ChangeKind::Added), ("other.txt", ChangeKind::Added)]);
         assert!(commit_details(&dir, "no-such-commit").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tags: lightweight and annotated ones in the history, pushed to a remote, deleted.
+    #[test]
+    fn tags() {
+        if git_exe().is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("graphyne-git-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (work, remote) = (dir.join("work"), dir.join("remote.git"));
+        std::fs::create_dir_all(&work).unwrap();
+        let git = |at: &Path, args: &[&str]| run(at, args, None).unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+        git(&dir, &["init", "-q", "--bare", "remote.git"]);
+        git(&work, &["init", "-q", "-b", "main"]);
+        git(&work, &["config", "user.name", "Test"]);
+        git(&work, &["config", "user.email", "test@example.com"]);
+        git(&work, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        std::fs::write(work.join("a.txt"), "one\n").unwrap();
+        crate::commit_paths(&work, &["a.txt".into()], "First").unwrap();
+        let first = git(&work, &["rev-parse", "HEAD"]).trim().to_string();
+        std::fs::write(work.join("a.txt"), "two\n").unwrap();
+        crate::commit_paths(&work, &["a.txt".into()], "Second").unwrap();
+
+        assert_eq!(create_tag(&work, " v1.0 ", &first, "").unwrap(), "Created tag v1.0");
+        create_tag(&work, "release-1", &first, "The first release\n\nNotes").unwrap();
+        assert!(create_tag(&work, "v1.0", &first, "").is_err(), "the tag exists");
+        assert!(create_tag(&work, "-x", &first, "").is_err());
+        let log = crate::log(&work, 10).unwrap();
+        let tagged = log.iter().find(|c| c.id == first).unwrap();
+        let mut tags = tagged.tags.clone();
+        tags.sort();
+        assert_eq!(tags, ["release-1", "v1.0"]);
+        assert!(!tagged.refs.iter().any(|r| r.contains("v1.0")), "tags aren't branches: {:?}", tagged.refs);
+        assert_eq!(log[0].refs, ["main"]);
+
+        assert_eq!(push_tag(&work, "origin", "release-1").unwrap(), "Pushed tag release-1 to origin");
+        assert!(git(&remote, &["tag", "--list"]).lines().any(|l| l == "release-1"));
+        assert_eq!(delete_tag(&work, "v1.0").unwrap(), "Deleted tag v1.0");
+        assert!(delete_tag(&work, "v1.0").is_err());
+        assert_eq!(crate::log(&work, 10).unwrap().iter().find(|c| c.id == first).unwrap().tags, ["release-1"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

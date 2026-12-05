@@ -408,6 +408,10 @@ impl Workspace {
                 this.pane().update(cx, |p, cx| p.open_compare(path, labels, left, right, window, cx));
             }
             PanelEvent::ShowCommit(id) => this.open_git_log(LogSource::Commit(id.clone()), window, cx),
+            PanelEvent::RunOp(op) => {
+                let op = op.clone();
+                this.git.update(cx, |g, cx| g.run_op(op, cx));
+            }
             PanelEvent::CherryPick(id, summary) => {
                 let op = GitOp::CherryPick { id: id.clone(), summary: summary.clone() };
                 this.git.update(cx, |g, cx| g.run_op(op, cx));

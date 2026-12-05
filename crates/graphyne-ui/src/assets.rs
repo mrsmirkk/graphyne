@@ -20,7 +20,7 @@ static ICONS: &[(&str, &[u8])] = icons![
     "error", "library", "structure", "shield", "terminal", "binary", "undo", "dot", "sparkle", "database",
     "bug", "pause", "resume", "step-over", "step-into", "step-out", "restart",
     "file-plus", "folder-plus", "pencil", "trash", "copy", "folder-open", "menu", "table", "eye", "key",
-    "arrow-down", "arrow-up", "flask", "archive", "git-compare",
+    "arrow-down", "arrow-up", "flask", "archive", "git-compare", "tag",
 ];
 
 pub struct Assets;
@@ -109,6 +109,7 @@ pub enum Icon {
     Flask,
     Archive,
     Compare,
+    Tag,
 }
 
 impl Icon {
@@ -184,6 +185,23 @@ impl Icon {
             Flask => "icons/flask.svg",
             Archive => "icons/archive.svg",
             Compare => "icons/git-compare.svg",
+            Tag => "icons/tag.svg",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every icon in assets/icons is compiled in: a file left out of `icons!` draws nothing.
+    #[test]
+    fn every_icon_file_is_embedded() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons");
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            if let Some(stem) = name.strip_suffix(".svg") {
+                let path = format!("icons/{stem}.svg");
+                assert!(super::ICONS.iter().any(|(p, _)| *p == path), "{name} is not in icons![]");
+            }
         }
     }
 }
