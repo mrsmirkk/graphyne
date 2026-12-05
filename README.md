@@ -58,6 +58,8 @@ single portable `.exe`.
 - **Databases built in** — SQLite, PostgreSQL and MySQL / MariaDB: a schema browser, an SQL
   console, a fast data grid with editing, export and CSV import, SSH tunnels; passwords stay in
   the Windows Credential Manager.
+- **HTTP client** — requests written in `.http` files, sent with ▶ or `Ctrl+Enter` from the
+  editor; the answer beside them, environments for `{{variables}}`.
 - **Picks up where you left off** — open tabs, cursors, scroll positions, folded code, panels and
   window placement come back on the next launch.
 - **Extensible with LuaJIT** — themes, new languages (with tree-sitter highlighting), shortcuts
@@ -390,6 +392,25 @@ single portable `.exe`.
 - Connections and consoles live in Graphyne's own state folder — nothing is written into the
   project.
 
+### HTTP client
+- **Requests in `.http` / `.rest` files**, the format of JetBrains' HTTP Client and VS Code's
+  REST Client: `### Name` between requests, then `METHOD URL`, headers, a blank line and the body
+  (`< ./file.json` sends a file). `# @name`, `# @no-redirect`, a query split over lines and
+  `{{variables}}` work; response handlers (`> {% … %}`) are skipped.
+- **▶ next to each request**, or `Ctrl+Enter` anywhere in it, sends it. Graphyne uses Windows'
+  own curl, in the background.
+- **The answer in the bottom panel**: status, time and size; the body with JSON indented and
+  highlighted (HTML too), the headers, and the request as it was sent. **Copy Body**,
+  **Copy as cURL**, **Send again**, **Go to the request**, and **Stop** for a slow one. The last
+  100 answers stay in the list.
+- **Variables**: `@host = localhost:8080` lines of the file, or an environment of
+  `http-client.env.json` (next to the `.http` file or in a folder above it), chosen at the top
+  right of the panel. Secrets go into `http-client.private.env.json`, which wins over it — keep
+  that one out of Git. `$shared` holds values for every environment; `{{$uuid}}`,
+  `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}` and `{{$env.NAME}}` are made up when
+  the request is sent. An unknown variable stops the request before it is sent and says where to
+  add it.
+
 ### Navigation and workspace
 - **File operations in the project tree**: right-click for New File, New Folder, Rename, Delete,
   Copy Path / Copy Relative Path and Reveal in File Explorer. Names are typed right in the tree
@@ -487,6 +508,7 @@ Windows' order). `GRAPHYNE_STARTUP_TRACE=1` prints where start-up time goes.
 | Go to definition / documentation / parameters | `Ctrl+B`, `F12` / `Ctrl+Q` / `Ctrl+P` |
 | Quick fixes | `Alt+Enter` |
 | SQL console: run statement / selection | `Ctrl+Enter` |
+| HTTP client: send the request at the caret (`.http` files) | `Ctrl+Enter` (or ▶ next to it) |
 | Find / replace in the file, next / previous match | `Ctrl+F` / `Ctrl+H`, `F3` / `Shift+F3` |
 | Go to line, recent files | `Ctrl+G`, `Ctrl+E` |
 | Split: move the tab to the other half | `Ctrl+\` |
@@ -578,7 +600,7 @@ Visual C++ Redistributable.
 | --- | --- |
 | [`crates/graphyne`](crates/graphyne) | The executable (entry point, icon, Windows resources). |
 | [`crates/graphyne-ui`](crates/graphyne-ui) | The GPUI front end: workspace, editor, panels, terminal view, debugger UI, settings, plugins page. |
-| [`crates/graphyne-core`](crates/graphyne-core) | UI-independent core: text buffer, languages, run plans, sessions, settings, Python environments, toolchain checks, project search, Secrets Guard. |
+| [`crates/graphyne-core`](crates/graphyne-core) | UI-independent core: text buffer, languages, run plans, sessions, settings, Python environments, toolchain checks, project search, Secrets Guard, the HTTP client. |
 | [`crates/graphyne-syntax`](crates/graphyne-syntax) | tree-sitter parsing, highlighting, outline, folding, selection expansion. |
 | [`crates/graphyne-lsp`](crates/graphyne-lsp) | Language Server Protocol client and the server registry. |
 | [`crates/graphyne-dap`](crates/graphyne-dap) | Debug Adapter Protocol client and adapter set-up. |
