@@ -7,6 +7,7 @@ tool and LuaJIT extensions built in.**
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
+![Linux: preview](https://img.shields.io/badge/Linux%20x64-preview-FCC624)
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange)
 [![Latest release](https://img.shields.io/github/v/release/mrsmirkk/graphyne?include_prereleases&label=release)](https://github.com/mrsmirkk/graphyne/releases)
 [![CI](https://github.com/mrsmirkk/graphyne/actions/workflows/ci.yml/badge.svg)](https://github.com/mrsmirkk/graphyne/actions/workflows/ci.yml)
@@ -22,8 +23,10 @@ pixel is drawn on the GPU, every language feature runs off the UI thread, and th
 single portable `.exe`.
 
 > **Early alpha.** Graphyne is usable for everyday editing, running and debugging, but it is
-> young: it is developed and tested on Windows 10/11 only, and some planned features are missing
-> (see [Roadmap](#roadmap)). Bug reports and ideas are very welcome.
+> young: it is developed and tested on Windows 10/11, and some planned features are missing
+> (see [Roadmap](#roadmap)). A **Linux (x64) build is a preview**: CI builds it, runs the tests
+> and starts it on a virtual screen, but it hasn't been used on a real Linux desktop yet.
+> Bug reports and ideas are very welcome.
 
 ## Contents
 
@@ -154,7 +157,7 @@ single portable `.exe`.
   | Ruby | Ruby LSP | Ruby (3.4+ needs no compiler) | ~5 MB |
   | C# | csharp-ls (the version that matches your .NET SDK, 8–11) | .NET SDK | ~100 MB |
   | Java | Eclipse JDT Language Server | Java 21+ | 50 MB download |
-  | Kotlin | JetBrains Kotlin LSP (brings its own Java) | — (Windows x64) | 370 MB download, 1.2 GB |
+  | Kotlin | JetBrains Kotlin LSP (brings its own Java) | — (Windows or Linux x64) | 370 MB download, 1.2 GB |
   | Scala | Metals | Java 17+ | ~180 MB |
 
   Notes: the Kotlin server knows the standard library only in Gradle / Maven projects; Metals keeps
@@ -470,7 +473,8 @@ single portable `.exe`.
 
 Planned, roughly in this order:
 
-- [ ] **macOS and Linux** builds (GPUI supports both; Graphyne isn't tested there yet).
+- [ ] **Linux**: try the preview build on real desktops (GNOME and KDE, Wayland and X11).
+- [ ] **macOS** build (GPUI supports it; Graphyne isn't tested there yet).
 
 Have an idea? Open an issue.
 
@@ -630,6 +634,23 @@ builds the release, compiles the example extensions' grammars, and writes
 The C runtime is linked statically (`.cargo/config.toml`), so the executable runs without the
 Visual C++ Redistributable.
 
+**Prerequisites (Linux, preview):** Rust 1.88 or newer, a C compiler and the development files
+GPUI and the database drivers link against. On Debian / Ubuntu:
+
+```bash
+sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libwayland-dev \
+    libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libssl-dev libvulkan1
+cargo build --release          # → target/release/graphyne
+```
+
+Graphyne draws with Vulkan: the graphics driver must provide it (Mesa's `mesa-vulkan-drivers`
+does for Intel and AMD; also software rendering, slowly). On Linux it keeps its data in
+`~/.local/share/graphyne` and extensions' settings in `~/.config/graphyne`; passwords go to the
+desktop's Secret Service (GNOME Keyring, KWallet). `packaging/package-linux.sh` writes
+`dist/Graphyne-<version>-linux-x64.tar.gz`; `install-desktop-entry.sh` inside it adds Graphyne to
+the application menu. The *Linux package* workflow in Actions builds the same package on Ubuntu
+22.04 (glibc 2.35 or newer).
+
 ## Project layout
 
 | Path | What it is |
@@ -644,9 +665,10 @@ Visual C++ Redistributable.
 | [`crates/graphyne-git`](crates/graphyne-git) | Git through libgit2: status, history graph, diffs, partial commits. |
 | [`crates/graphyne-lua`](crates/graphyne-lua) | The LuaJIT extension host: sandbox, permissions, API. |
 | [`third_party/gpui`](third_party/gpui) | GPUI 0.2.2 with a few Windows fixes ([what changed](third_party/gpui/GRAPHYNE-CHANGES.md)). |
+| [`third_party/xattr`](third_party/xattr) | xattr 0.2.3 (needed by GPUI on Linux), fixed to build with today's libc ([what changed](third_party/xattr/GRAPHYNE-CHANGES.md)). |
 | [`extensions`](extensions) | Example extensions (Nord theme, Zig language). |
 | [`assets`](assets) | App icon and UI / file icons. |
-| [`packaging`](packaging) | Release script and the user guide shipped in the zip. |
+| [`packaging`](packaging) | Release scripts (Windows zip, Linux tar.gz) and the user guide shipped in them. |
 
 ## License
 

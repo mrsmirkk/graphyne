@@ -15,6 +15,11 @@ pub fn state_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("GRAPHYNE_STATE_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
+    // Linux: with other programs' data (~/.local/share/graphyne), where the downloaded tools
+    // belong too, not as a twin of ~/.config/graphyne (extensions' settings, init.lua).
+    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        return dirs::data_dir().map(|d| d.join("graphyne"));
+    }
     dirs::config_dir().map(|d| d.join("Graphyne"))
 }
 

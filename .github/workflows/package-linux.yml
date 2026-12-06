@@ -5,9 +5,6 @@ name: Linux package
 
 on:
   workflow_dispatch:
-  # TEMPORARY: lets the branch try this workflow before it is on main. Remove before merging.
-  push:
-    branches: [linux-build]
 
 env:
   CARGO_TERM_COLOR: always
