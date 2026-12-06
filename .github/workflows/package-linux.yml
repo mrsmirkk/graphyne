@@ -1,0 +1,41 @@
+# Builds the Linux (x64) release package on demand: Actions → "Linux package" → Run workflow.
+# The tar.gz and its .sha256 are kept as the run's artifact, to be attached to a release.
+# Built on Ubuntu 22.04 so the program runs on distributions with glibc 2.35 or newer.
+name: Linux package
+
+on:
+  workflow_dispatch:
+  # TEMPORARY: lets the branch try this workflow before it is on main. Remove before merging.
+  push:
+    branches: [linux-build]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Build and package
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libssl-dev libvulkan1
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Package
+        run: bash packaging/package-linux.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graphyne-linux-x64
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          retention-days: 30
