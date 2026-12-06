@@ -27,10 +27,13 @@ plugins/
 
 - **A theme:** `graphyne.themes.register({ name, ui = { canvas = "#…", … }, syntax = { keyword = "#…", … } })`.
   See [`nord-theme`](nord-theme/init.lua) for every colour token. Themes appear next to the
-  built-in Graphyne Dark and Graphyne Light in Settings.
+  built-in Graphyne Dark and Graphyne Light in Settings. A theme with a light `island` starts from
+  Graphyne Light's colours, a dark one from Graphyne Dark's: tokens it leaves out come from there.
 - **A language:** `graphyne.languages.register({ name, extensions, file_names, line_comment, lsp = { command, args }, run, grammar = { library, symbol, highlights } })`.
   See [`zig`](zig/init.lua): highlighting through a tree-sitter grammar, the `zls` language server
-  and `zig run {file}` for Run.
+  and `zig run {file}` for Run. Highlight queries may use `#match?` (a regex), `#eq?` and
+  `#any-of?`; `#lua-match?` (from Neovim's queries) is understood from 0.1.0-alpha.22 — for older
+  versions write it as `#match?`.
 - **Shortcuts, panel tabs and commands** that read and edit the open file — see the API below.
 
 ## API
@@ -90,4 +93,5 @@ The Gallery on the Plugins page reads the catalog at
 (its folder inside), publish the zip at a permanent https address and add an entry in a pull
 request — its README has the format and the checks. A native library is built per platform, so an
 extension with a grammar has a zip per platform. For the examples here,
-`packaging\package-extension.ps1 -Name zig` builds the zip and prints its SHA-256.
+`packaging\package-extension.ps1 -Name zig` builds the zip and prints its SHA-256; for one in the
+catalog repository's `extensions\`, add `-From <that folder>`.

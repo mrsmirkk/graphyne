@@ -3,10 +3,11 @@
 # <name>-<version>-windows-x64.zip when it has a grammar (built here, for this platform only),
 # plus its .sha256. Prints what goes into the catalog entry's "downloads".
 #   powershell -File packaging\package-extension.ps1 -Name zig
-param([Parameter(Mandatory = $true)][string]$Name)
+# -From <folder> packages an extension kept elsewhere (the catalog repository's extensions\).
+param([Parameter(Mandatory = $true)][string]$Name, [string]$From = "")
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
-$src = Join-Path $root "extensions\$Name"
+$src = if ($From) { Join-Path $From $Name } else { Join-Path $root "extensions\$Name" }
 if (-not (Test-Path (Join-Path $src "init.lua"))) { throw "no extension at $src" }
 $version = (Get-Content (Join-Path $src "plugin.json") -Raw | ConvertFrom-Json).version
 if (-not $version) { throw "plugin.json of $Name has no version" }
