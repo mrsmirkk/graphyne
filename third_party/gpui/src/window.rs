@@ -2086,6 +2086,14 @@ impl Window {
         self.paint_inspector_hitbox(cx);
     }
 
+    /// Whether the hitbox `id`, inserted during this frame's prepaint, is hovered: under the
+    /// mouse and not covered by a hitbox that blocks the mouse (a modal, a popup). Only
+    /// meaningful once every element of the frame has been prepainted, i.e. for tooltips.
+    pub(crate) fn hitbox_hovered_in_next_frame(&self, id: HitboxId) -> bool {
+        let hit_test = self.next_frame.hit_test(self.mouse_position);
+        hit_test.ids.iter().take(hit_test.hover_hitbox_count).any(|hovered| *hovered == id)
+    }
+
     fn prepaint_tooltip(&mut self, cx: &mut App) -> Option<AnyElement> {
         // Use indexing instead of iteration to avoid borrowing self for the duration of the loop.
         for tooltip_request_index in (0..self.next_frame.tooltip_requests.len()).rev() {

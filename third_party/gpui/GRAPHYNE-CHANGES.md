@@ -46,6 +46,13 @@ from `Cargo.toml`. Everything else is unchanged except:
   folder an open dialog starts in (File > Open File… opens in the project, not wherever the last
   dialog of any app was). Used on Windows like the existing folder of the save dialog; other
   platforms ignore it.
+- `src/window.rs`, `src/elements/div.rs`, `src/elements/text.rs` — a tooltip over something
+  that gets covered: a click that opens a modal doesn't cancel a tooltip still waiting to show,
+  and the visible tooltip was kept as long as the mouse stayed inside the element's bounds
+  (upstream's own TODO in `handle_tooltip_mouse_move`), so a Git row's tooltip appeared on top
+  of the merge window. The element now records its hitbox of the frame being drawn
+  (`tooltip_hitbox`), and the tooltip's prepaint check hit-tests the finished frame
+  (`Window::hitbox_hovered_in_next_frame`): a covered element's tooltip goes away.
 
 To update gpui: copy the new release over this folder (minus `examples/`, `docs/`), drop the
 `[[example]]` tables again and re-apply the changes above.

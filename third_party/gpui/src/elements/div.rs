@@ -31,7 +31,7 @@ use smallvec::SmallVec;
 use stacksafe::{StackSafe, stacksafe};
 use std::{
     any::{Any, TypeId},
-    cell::RefCell,
+    cell::{Cell, RefCell},
     cmp::Ordering,
     fmt::Debug,
     marker::PhantomData,
@@ -1678,6 +1678,12 @@ impl Interactivity {
                             } else {
                                 None
                             };
+                            // This frame's hitbox, for the tooltip's prepaint check.
+                            if let (Some(state), Some(hitbox)) = (element_state.as_ref(), hitbox.as_ref()) {
+                                if let Some(tooltip_hitbox) = state.tooltip_hitbox.as_ref() {
+                                    tooltip_hitbox.set(Some(hitbox.id));
+                                }
+                            }
 
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
@@ -2286,17 +2292,28 @@ impl Interactivity {
                     .get_or_insert_with(Default::default)
                     .clone();
 
+                let tooltip_hitbox = element_state
+                    .tooltip_hitbox
+                    .get_or_insert_with(Default::default)
+                    .clone();
+                tooltip_hitbox.set(Some(hitbox.id));
+
                 let tooltip_is_hoverable = tooltip_builder.hoverable;
                 let build_tooltip = Rc::new(move |window: &mut Window, cx: &mut App| {
                     Some(((tooltip_builder.build)(window, cx), tooltip_is_hoverable))
                 });
-                // Use bounds instead of testing hitbox since this is called during prepaint.
+                // Called during prepaint, when this frame's hitbox (updated in the element's
+                // prepaint) can be hit-tested: a tooltip hides when its element gets covered by a
+                // modal or popup, even while the mouse stays inside the element's bounds.
                 let check_is_hovered_during_prepaint = Rc::new({
                     let pending_mouse_down = pending_mouse_down.clone();
                     let source_bounds = hitbox.bounds;
                     move |window: &Window| {
                         pending_mouse_down.borrow().is_none()
                             && source_bounds.contains(&window.mouse_position())
+                            && tooltip_hitbox
+                                .get()
+                                .is_none_or(|id| window.hitbox_hovered_in_next_frame(id))
                     }
                 });
                 let check_is_hovered = Rc::new({
@@ -2572,6 +2589,8 @@ pub struct InteractiveElementState {
     pub(crate) pending_mouse_down: Option<Rc<RefCell<Option<MouseDownEvent>>>>,
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
+    /// The element's hitbox in the frame being drawn, set during its prepaint.
+    pub(crate) tooltip_hitbox: Option<Rc<Cell<Option<HitboxId>>>>,
 }
 
 /// Whether or not the element or a group that contains it is clicked by the mouse.
