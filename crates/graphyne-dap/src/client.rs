@@ -4,7 +4,9 @@
 //! `startDebugging` reverse request: the client opens another connection to the same port,
 //! repeats `initialize` and sends the given `launch` / `attach` there. From then on requests go
 //! to the newest child session while it lives, and its events arrive in the same stream, so the
-//! UI sees one session (it configures breakpoints again on the child's `initialized`).
+//! UI sees one session (it configures breakpoints again on the child's `initialized`). The end of
+//! a nested child — a process the program started, like a test runner's worker — isn't the end
+//! of the session: only that connection goes.
 
 use anyhow::{Context, Result, anyhow};
 use parking_lot::{Mutex, RwLock};
@@ -185,18 +187,24 @@ fn connect_tcp(port: u16, wait: Duration) -> Result<std::net::TcpStream> {
     }
 }
 
-/// Start the writer and reader threads of one connection. `alive` is set to false when the
-/// main connection (`child == false`) closes.
-fn open_conn(shared: &Arc<Shared>, reader: Box<dyn Read + Send>, mut writer: Box<dyn Write + Send>, child: bool, alive: Option<Arc<AtomicBool>>) -> Result<Conn> {
+/// Start the writer and reader threads of one connection: `depth` 0 for the adapter's own, 1
+/// for a child session the adapter asked for there (the program), 2 for one asked for in a
+/// child (a process the program started), and so on. `alive` is set to false when the main
+/// connection closes.
+fn open_conn(shared: &Arc<Shared>, reader: Box<dyn Read + Send>, mut writer: Box<dyn Write + Send>, depth: u32, alive: Option<Arc<AtomicBool>>) -> Result<Conn> {
+    let child = depth > 0;
     let (tx, out_rx) = flume::unbounded::<Value>();
     let conn = Conn { tx, pending: Arc::default(), seq: Arc::new(AtomicI64::new(1)) };
-    let label = if child { format!("{}-child", shared.name) } else { shared.name.clone() };
+    // Children numbered in the order they open (GRAPHYNE_DAP_TRACE tells them apart).
+    static CHILDREN: AtomicI64 = AtomicI64::new(1);
+    let label = if child { format!("{}-child{}", shared.name, CHILDREN.fetch_add(1, Ordering::Relaxed)) } else { shared.name.clone() };
+    let write_label = label.clone();
     std::thread::Builder::new().name(format!("dap-{label}-write")).spawn(move || {
         let trace = trace_enabled();
         for msg in out_rx.iter() {
             let Ok(body) = serde_json::to_string(&msg) else { continue };
             if trace {
-                eprintln!("dap -> {body}");
+                eprintln!("dap {write_label} -> {body}");
             }
             if write!(writer, "Content-Length: {}\r\n\r\n{}", body.len(), body).and_then(|_| writer.flush()).is_err() {
                 break;
@@ -210,7 +218,7 @@ fn open_conn(shared: &Arc<Shared>, reader: Box<dyn Read + Send>, mut writer: Box
             let msg = match read_message(&mut reader) {
                 Ok(Some(m)) => {
                     if trace_enabled() {
-                        eprintln!("dap <- {m}");
+                        eprintln!("dap {label} <- {m}");
                     }
                     m
                 }
@@ -234,6 +242,15 @@ fn open_conn(shared: &Arc<Shared>, reader: Box<dyn Read + Send>, mut writer: Box
                 }
                 Some("event") => {
                     if let Some(ev) = parse_event(&msg) {
+                        if depth > 1 && matches!(ev, DapEvent::Terminated | DapEvent::Exited { .. }) {
+                            // A process the program started ended (Vitest's worker): the
+                            // program goes on, and requests go back to its session.
+                            if matches!(ev, DapEvent::Terminated) {
+                                shared.children.lock().retain(|c| !c.same(&me));
+                                let _ = me.send("disconnect", json!({}));
+                            }
+                            continue;
+                        }
                         let _ = shared.events.send(ev);
                     }
                 }
@@ -260,7 +277,7 @@ fn open_conn(shared: &Arc<Shared>, reader: Box<dyn Read + Send>, mut writer: Box
                     me.respond(msg["seq"].as_i64().unwrap_or(0), "startDebugging", true, json!({}));
                     let (shared, a) = (shared.clone(), msg["arguments"].clone());
                     std::thread::spawn(move || {
-                        if let Err(e) = start_child(&shared, &a) {
+                        if let Err(e) = start_child(&shared, &a, depth + 1) {
                             log::warn!("[dap {}] child session: {e:#}", shared.name);
                             let _ = shared.events.send(DapEvent::Output { category: "stderr".into(), text: format!("Could not start the debug session: {e:#}\n") });
                         }
@@ -285,11 +302,12 @@ fn open_conn(shared: &Arc<Shared>, reader: Box<dyn Read + Send>, mut writer: Box
     Ok(conn)
 }
 
-/// Open the child session asked for by `startDebugging` (`arguments` of that request).
-fn start_child(shared: &Arc<Shared>, arguments: &Value) -> Result<()> {
+/// Open the child session asked for by `startDebugging` (`arguments` of that request); `depth`
+/// is its connection's (see [`open_conn`]).
+fn start_child(shared: &Arc<Shared>, arguments: &Value, depth: u32) -> Result<()> {
     let port = shared.port.context("the adapter has no TCP port")?;
     let stream = connect_tcp(port, Duration::from_secs(10))?;
-    let conn = open_conn(shared, Box::new(stream.try_clone()?), Box::new(stream), true, None)?;
+    let conn = open_conn(shared, Box::new(stream.try_clone()?), Box::new(stream), depth, None)?;
     // Route requests here first, so the UI's answer to this session's `initialized`
     // (breakpoints, `configurationDone`) arrives in it.
     shared.children.lock().push(conn.clone());
@@ -370,7 +388,7 @@ impl DapClient {
             next_reverse: AtomicI64::new(1),
         });
         let alive = Arc::new(AtomicBool::new(true));
-        let base = open_conn(&shared, reader, writer, false, Some(alive.clone()))?;
+        let base = open_conn(&shared, reader, writer, 0, Some(alive.clone()))?;
 
         Ok(Arc::new(Self { name: name.to_string(), base, shared, caps: RwLock::new(Value::Null), events: ev_rx, child: Mutex::new(child), alive }))
     }
@@ -463,5 +481,71 @@ mod error_tests {
         assert_eq!(error_text(&dart), "Undefined name 'point'.");
         let plain = serde_json::json!({ "success": false, "message": "not available" });
         assert_eq!(error_text(&plain), "not available");
+    }
+}
+
+#[cfg(test)]
+mod child_tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+
+    /// A fake adapter's end of one connection.
+    struct Side {
+        reader: BufReader<TcpStream>,
+        writer: TcpStream,
+    }
+
+    impl Side {
+        fn accept(listener: &TcpListener) -> Side {
+            let (s, _) = listener.accept().unwrap();
+            // A message that doesn't come fails the test instead of hanging it.
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            Side { reader: BufReader::new(s.try_clone().unwrap()), writer: s }
+        }
+
+        fn read(&mut self) -> Value {
+            read_message(&mut self.reader).expect("a message from Graphyne").expect("an open connection")
+        }
+
+        fn send(&mut self, v: Value) {
+            let body = v.to_string();
+            write!(self.writer, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+            self.writer.flush().unwrap();
+        }
+
+        /// Ask for a child session (`startDebugging`) and answer its `initialize`.
+        fn start_child(&mut self, listener: &TcpListener) -> Side {
+            self.send(json!({ "seq": 1, "type": "request", "command": "startDebugging", "arguments": { "request": "launch", "configuration": {} } }));
+            assert_eq!(self.read()["command"], "startDebugging");
+            let mut child = Side::accept(listener);
+            let init = child.read();
+            assert_eq!(init["command"], "initialize");
+            child.send(json!({ "seq": 1, "type": "response", "request_seq": init["seq"], "success": true, "command": "initialize", "body": {} }));
+            assert_eq!(child.read()["command"], "launch");
+            child
+        }
+    }
+
+    #[test]
+    fn a_nested_child_session_ends_alone() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let client = DapClient::start("fake", Box::new(stream.try_clone().unwrap()), Box::new(stream), Some(port), None).unwrap();
+        let events = client.events();
+        let mut root = Side::accept(&listener);
+        let mut program = root.start_child(&listener);
+        let mut worker = program.start_child(&listener);
+        // A process the program started (Vitest's worker) ends: its session is closed, the
+        // program's goes on, and requests go to it again.
+        worker.send(json!({ "seq": 2, "type": "event", "event": "exited", "body": { "exitCode": 1 } }));
+        worker.send(json!({ "seq": 3, "type": "event", "event": "terminated" }));
+        assert_eq!(worker.read()["command"], "disconnect");
+        assert!(events.recv_timeout(Duration::from_millis(300)).is_err(), "the worker's end isn't the session's");
+        let _ = client.request("threads", json!({}));
+        assert_eq!(program.read()["command"], "threads");
+        // The program ends: so does the session.
+        program.send(json!({ "seq": 2, "type": "event", "event": "terminated" }));
+        assert!(matches!(events.recv_timeout(Duration::from_secs(5)), Ok(DapEvent::Terminated)));
     }
 }
