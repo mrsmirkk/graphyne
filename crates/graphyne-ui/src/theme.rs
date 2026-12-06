@@ -226,10 +226,20 @@ pub fn activate_theme(name: &str) -> bool {
         })
     } else {
         let themes = THEMES.read().unwrap_or_else(|e| e.into_inner());
-        themes.iter().find(|t| t.name == name).map(|t| ActiveTheme {
-            name: t.name.clone(),
-            ui: t.ui.iter().filter_map(|(k, v)| UI_TOKENS.iter().find(|(n, _)| n == k).map(|(_, def)| (*def, *v))).collect(),
-            syntax: t.syntax.iter().filter_map(|(k, v)| SYNTAX_TOKENS.iter().find(|(n, _)| n == k).map(|(_, kind)| (*kind, *v))).collect(),
+        themes.iter().find(|t| t.name == name).map(|t| {
+            let ui: Vec<(u32, u32)> = t.ui.iter().filter_map(|(k, v)| UI_TOKENS.iter().find(|(n, _)| n == k).map(|(_, def)| (*def, *v))).collect();
+            let syntax: Vec<(HighlightKind, u32)> = t.syntax.iter().filter_map(|(k, v)| SYNTAX_TOKENS.iter().find(|(n, _)| n == k).map(|(_, kind)| (*kind, *v))).collect();
+            // A light theme starts from Graphyne Light: what it leaves out — and the colours
+            // views use directly, which no theme sets — gets the light colour, not the dark one.
+            let light = ui.iter().any(|(token, v)| *token == c::ISLAND && is_light_color(*v));
+            let (mut ui_map, mut syntax_map) = if light {
+                (LIGHT_UI.iter().copied().collect(), SYNTAX_TOKENS.iter().map(|(_, kind)| (*kind, light_syntax(*kind))).collect())
+            } else {
+                (std::collections::HashMap::new(), std::collections::HashMap::new())
+            };
+            ui_map.extend(ui);
+            syntax_map.extend(syntax);
+            ActiveTheme { name: t.name.clone(), ui: ui_map, syntax: syntax_map }
         })
     };
     let found = active.is_some() || name == GRAPHYNE_DARK;
@@ -240,8 +250,11 @@ pub fn activate_theme(name: &str) -> bool {
 
 /// Whether the theme in use is light (by its editor background), for the terminal colours.
 pub fn is_light() -> bool {
-    let bg = themed(c::ISLAND);
-    let (r, g, b) = ((bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF);
+    is_light_color(themed(c::ISLAND))
+}
+
+fn is_light_color(rgb: u32) -> bool {
+    let (r, g, b) = ((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
     (r * 299 + g * 587 + b * 114) / 1000 > 140
 }
 
@@ -441,4 +454,34 @@ pub const ISLAND_HEADER_HEIGHT: f32 = 36.0;
 
 pub fn gap() -> Pixels {
     px(GAP)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_light_extension_theme_starts_from_graphyne_light() {
+        let spec = |name: &str, ui: Vec<(&str, u32)>, syntax: Vec<(&str, u32)>| graphyne_lua::ThemeSpec {
+            name: name.into(),
+            ui: ui.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            syntax: syntax.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            plugin: None,
+        };
+        register_theme(spec("Test Paper", vec![("island", 0xFDF6E3), ("text", 0x586E75)], vec![("keyword", 0x859900)]));
+        register_theme(spec("Test Night", vec![("island", 0x282828)], vec![]));
+
+        assert!(activate_theme("Test Paper"));
+        assert!(is_light());
+        assert_eq!((themed(c::ISLAND), themed(c::TEXT)), (0xFDF6E3, 0x586E75), "what the theme sets");
+        assert_eq!(themed(c::BORDER), 0xDDE0E5, "what it leaves out: Graphyne Light's");
+        assert_eq!(themed(0x16181B), 0xF3F4F6, "a colour views use directly");
+        assert_eq!(syntax(HighlightKind::Keyword), rgb(0x859900).into());
+        assert_eq!(syntax(HighlightKind::String), rgb(light_syntax(HighlightKind::String)).into());
+
+        assert!(activate_theme("Test Night"));
+        assert!(!is_light());
+        assert_eq!(themed(c::BORDER), c::BORDER, "a dark theme keeps Graphyne Dark's");
+        activate_theme(GRAPHYNE_DARK);
+    }
 }
