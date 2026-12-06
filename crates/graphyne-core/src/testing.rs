@@ -449,7 +449,7 @@ pub fn command(fw: Framework, file: &Path, root: &Path, items: &[TestItem], repo
                 args.extend(["--reporter=json".into(), format!("--outputFile={}", report.display())]);
             }
             if !items.is_empty() {
-                args.extend(["-t".into(), js_name_pattern(items)]);
+                args.extend(["-t".into(), js_name_pattern(fw, items)]);
             }
             Ok(base(PathBuf::from("node"), args, pkg, Some(report.to_path_buf())))
         }
@@ -467,9 +467,18 @@ pub fn command(fw: Framework, file: &Path, root: &Path, items: &[TestItem], repo
 }
 
 /// Jest's / Vitest's `-t`: a test by its exact full name, a group as the start of the names of
-/// its tests ("math" → "math adds", not "mathematics adds").
-fn js_name_pattern(items: &[TestItem]) -> String {
-    let names: Vec<String> = items.iter().map(|i| format!("{}{}", regex::escape(&i.key), if i.group { "( |$)" } else { "$" })).collect();
+/// its tests ("math" → "math adds", not "mathematics adds"). Vitest 5 matches the names joined
+/// by " > " ("math > adds"), though its report joins them by a space as Jest and older Vitest
+/// do: for Vitest a space may be either.
+fn js_name_pattern(fw: Framework, items: &[TestItem]) -> String {
+    let names: Vec<String> = items
+        .iter()
+        .map(|i| {
+            let name = regex::escape(&i.key);
+            let name = if fw == Framework::Vitest { name.replace(' ', "(?: | > )") } else { name };
+            format!("{name}{}", if i.group { "( |$)" } else { "$" })
+        })
+        .collect();
     format!("^(?:{})", names.join("|"))
 }
 
@@ -632,6 +641,10 @@ pub fn parse_jest(json: &str, root: &Path) -> Vec<TestResult> {
             };
             let message = a["failureMessages"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).collect::<Vec<_>>().join("\n");
             let group = if ancestors.is_empty() { rel.clone() } else { format!("{rel} › {}", ancestors.join(" › ")) };
+            // A failure: where it failed, else where the test is (Jest gives that only with
+            // --testLocationInResults).
+            let defined = a["location"]["line"].as_u64().map(|l| (l as usize).saturating_sub(1));
+            let line = if outcome == Outcome::Failed { js_failure_line(&message, path).or(defined) } else { defined };
             out.push(TestResult {
                 key,
                 name: title,
@@ -640,7 +653,7 @@ pub fn parse_jest(json: &str, root: &Path) -> Vec<TestResult> {
                 ms: a["duration"].as_f64().map(|d| d.round() as u64),
                 message,
                 file: Some(rel.clone()),
-                line: a["location"]["line"].as_u64().map(|l| (l as usize).saturating_sub(1)),
+                line,
                 target: String::new(),
             });
         }
@@ -660,6 +673,33 @@ pub fn parse_jest(json: &str, root: &Path) -> Vec<TestResult> {
         }
     }
     out
+}
+
+/// The results of a run of `items` (some of a file's tests) without the tests it left out: Jest
+/// and Vitest report those (`-t` didn't match them) as skipped, which would hide their last
+/// outcomes. A test skipped in the code among the picked ones stays.
+pub fn without_left_out(fw: Framework, items: &[TestItem], results: Vec<TestResult>) -> Vec<TestResult> {
+    if !matches!(fw, Framework::Jest | Framework::Vitest) || items.is_empty() {
+        return results;
+    }
+    let picked = |key: &str| items.iter().any(|i| i.key == key || (i.group && in_group(fw, &i.key, key)));
+    results.into_iter().filter(|r| r.outcome != Outcome::Skipped || picked(&r.key)).collect()
+}
+
+/// The line (from 0) of the first stack frame in the test file `file` (its full path) of a Jest
+/// or Vitest failure: "at Object.toBe (C:\p\math.test.js:10:25)", "at C:/p/strings.test.ts:11:26".
+fn js_failure_line(message: &str, file: &str) -> Option<usize> {
+    let file = file.replace('\\', "/").to_ascii_lowercase();
+    if file.is_empty() {
+        return None;
+    }
+    let needle = format!("{file}:");
+    message.lines().filter(|l| l.trim_start().starts_with("at ")).find_map(|l| {
+        let l = l.replace('\\', "/").to_ascii_lowercase();
+        let rest = &l[l.find(&needle)? + needle.len()..];
+        let n: usize = rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+        Some(n.saturating_sub(1))
+    })
 }
 
 /// The results of a run under the debugger: from the report file (pytest, Jest, Vitest), else
@@ -703,6 +743,20 @@ pub fn parse_cargo_logfile(text: &str) -> Vec<TestResult> {
         .collect()
 }
 
+/// Where a Go test's output points: its last "    math_test.go:12: got 3, want 4" line. `t.Log`
+/// and `t.Error` write alike; the failure is mostly the last (`t.Fatal` always is), the logs
+/// before it.
+fn go_location(output: &str) -> Option<(String, usize)> {
+    output
+        .lines()
+        .filter_map(|l| {
+            let (file, rest) = l.trim().split_once(".go:")?;
+            let line: usize = rest.split(':').next()?.parse().ok()?;
+            Some((format!("{file}.go"), line.saturating_sub(1)))
+        })
+        .last()
+}
+
 /// `go test -v`'s text: "=== RUN   TestX", the test's log lines, "--- FAIL: TestX (0.01s)".
 pub fn parse_go_verbose(output: &str) -> Vec<TestResult> {
     let mut out: Vec<TestResult> = Vec::new();
@@ -720,11 +774,7 @@ pub fn parse_go_verbose(output: &str) -> Vec<TestResult> {
             let name = name.trim().to_string();
             let ms = time.trim_end_matches(')').trim_end_matches('s').parse::<f64>().ok().map(|s| (s * 1000.0).round() as u64);
             let message = logs.remove(&name).unwrap_or_default().trim_end().to_string();
-            let loc = message.lines().find_map(|l| {
-                let (file, rest) = l.trim().split_once(".go:")?;
-                let line: usize = rest.split(':').next()?.parse().ok()?;
-                Some((format!("{file}.go"), line.saturating_sub(1)))
-            });
+            let loc = go_location(&message);
             let group = name.split_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
             out.push(TestResult {
                 key: name.clone(),
@@ -769,13 +819,7 @@ pub fn parse_go(output: &str) -> Vec<TestResult> {
                     _ => Outcome::Skipped,
                 };
                 let message = logs.get(test).cloned().unwrap_or_default();
-                // "    math_test.go:12: got 3, want 4"
-                let loc = message.lines().find_map(|l| {
-                    let t = l.trim();
-                    let (file, rest) = t.split_once(".go:")?;
-                    let line: usize = rest.split(':').next()?.parse().ok()?;
-                    Some((format!("{file}.go"), line.saturating_sub(1)))
-                });
+                let loc = go_location(&message);
                 let (group, name) = match test.split_once('/') {
                     Some((parent, _)) => (format!("{pkg} › {parent}"), test.to_string()),
                     None => (pkg.clone(), test.to_string()),
@@ -920,10 +964,35 @@ tests\test_a.py:11: AssertionError</failure></testcase>
         let r = parse_jest(json, root);
         assert_eq!(r.iter().map(|t| (t.key.as_str(), t.outcome)).collect::<Vec<_>>(), [("math adds", Outcome::Passed), ("math subtracts", Outcome::Failed)]);
         assert_eq!((r[1].file.as_deref(), r[1].line, r[1].group.as_str()), (Some("src/math.test.js"), Some(7), "src/math.test.js › math"));
-        let go = "{\"Action\":\"run\",\"Package\":\"demo\",\"Test\":\"TestAdd\"}\n{\"Action\":\"output\",\"Package\":\"demo\",\"Test\":\"TestAdd\",\"Output\":\"    math_test.go:12: got 3, want 4\\n\"}\n{\"Action\":\"fail\",\"Package\":\"demo\",\"Test\":\"TestAdd\",\"Elapsed\":0.01}\n{\"Action\":\"pass\",\"Package\":\"demo\",\"Test\":\"TestSub\",\"Elapsed\":0}\n";
+        // Without a location, a failure is placed by its stack: the first frame in the test file
+        // (Jest writes `\`, Vitest `/`); a passed test has no line (the editor knows where it is).
+        let json = r#"{"testResults":[{"name":"C:\\p\\src\\math.test.js","status":"failed","assertionResults":[
+            {"ancestorTitles":[],"title":"a","fullName":"a","status":"failed","failureMessages":["Error: x\n    at Object.toBe (C:\\p\\src\\math.test.js:10:25)\n    at callAsyncCircusFn (C:\\p\\node_modules\\jest-circus\\build\\jestAdapterInit.js:1774:10)"]},
+            {"ancestorTitles":[],"title":"b","fullName":"b","status":"passed","failureMessages":[]}]},
+            {"name":"C:/p/src/s.test.ts","status":"failed","assertionResults":[
+            {"ancestorTitles":[],"title":"c","fullName":"c","status":"failed","failureMessages":["AssertionError: y\n    at file:///C:/p/node_modules/vitest/dist/chunks/run.js:1695:35\n    at C:/p/src/s.test.ts:11:26"]}]}]}"#;
+        let r = parse_jest(json, root);
+        assert_eq!(r.iter().map(|t| (t.file.as_deref(), t.line)).collect::<Vec<_>>(), [(Some("src/math.test.js"), Some(9)), (Some("src/math.test.js"), None), (Some("src/s.test.ts"), Some(10))]);
+        // The failure is the last line of the test's output that points to its file (a log comes first).
+        let go = "{\"Action\":\"run\",\"Package\":\"demo\",\"Test\":\"TestAdd\"}\n{\"Action\":\"output\",\"Package\":\"demo\",\"Test\":\"TestAdd\",\"Output\":\"    math_test.go:10: checking\\n\"}\n{\"Action\":\"output\",\"Package\":\"demo\",\"Test\":\"TestAdd\",\"Output\":\"    math_test.go:12: got 3, want 4\\n\"}\n{\"Action\":\"fail\",\"Package\":\"demo\",\"Test\":\"TestAdd\",\"Elapsed\":0.01}\n{\"Action\":\"pass\",\"Package\":\"demo\",\"Test\":\"TestSub\",\"Elapsed\":0}\n";
         let r = parse_go(go);
         assert_eq!(r.iter().map(|t| (t.key.as_str(), t.outcome)).collect::<Vec<_>>(), [("TestAdd", Outcome::Failed), ("TestSub", Outcome::Passed)]);
         assert_eq!((r[0].file.as_deref(), r[0].line, r[0].ms), (Some("math_test.go"), Some(11), Some(10)));
+    }
+
+    #[test]
+    fn a_run_of_some_js_tests_drops_the_rest() {
+        let result = |key: &str, outcome| TestResult { key: key.into(), name: key.into(), group: String::new(), outcome, ms: None, message: String::new(), file: None, line: None, target: String::new() };
+        let results = || vec![result("math adds", Outcome::Skipped), result("math subtracts", Outcome::Failed), result("math later", Outcome::Skipped), result("other", Outcome::Skipped)];
+        let item = |key: &str, group| TestItem { name: key.into(), key: key.into(), line: 0, group };
+        let keys = |r: Vec<TestResult>| r.into_iter().map(|r| r.key).collect::<Vec<_>>();
+        // One test: the others weren't part of the run.
+        assert_eq!(keys(without_left_out(Framework::Jest, &[item("math subtracts", false)], results())), ["math subtracts"]);
+        // A group: its skipped tests are skipped in the code, the rest of the file wasn't run.
+        assert_eq!(keys(without_left_out(Framework::Vitest, &[item("math", true)], results())), ["math adds", "math subtracts", "math later"]);
+        // The whole file, or another runner: everything stays.
+        assert_eq!(without_left_out(Framework::Jest, &[], results()).len(), 4);
+        assert_eq!(without_left_out(Framework::Pytest, &[item("math subtracts", false)], results()).len(), 4);
     }
 
     #[test]
@@ -946,8 +1015,12 @@ tests\test_a.py:11: AssertionError</failure></testcase>
         let py = command(Framework::Pytest, &root.join("test_a.py"), &root, &[], &root.join("r.xml")).unwrap();
         assert!(py.args.contains(&"test_a.py".to_string()) && py.args.iter().any(|a| a.starts_with("--junitxml=")) && py.args.iter().any(|a| a.starts_with("--rootdir=")));
         let js = [TestItem { name: "math".into(), key: "math".into(), line: 0, group: true }, TestItem { name: "adds".into(), key: "util adds (x)".into(), line: 0, group: false }];
-        let re = regex::Regex::new(&js_name_pattern(&js)).unwrap();
+        let re = regex::Regex::new(&js_name_pattern(Framework::Jest, &js)).unwrap();
         assert!(re.is_match("math adds") && re.is_match("util adds (x)") && !re.is_match("mathematics adds") && !re.is_match("util adds (x) more"));
+        assert!(!re.is_match("util > adds (x)"));
+        let re = regex::Regex::new(&js_name_pattern(Framework::Vitest, &js)).unwrap();
+        assert!(re.is_match("math > adds") && re.is_match("math adds") && re.is_match("util > adds (x)") && re.is_match("util adds (x)"));
+        assert!(!re.is_match("mathematics > adds") && !re.is_match("util > adds (x) > more"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

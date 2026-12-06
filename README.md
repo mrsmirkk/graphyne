@@ -176,6 +176,7 @@ single portable `.exe`.
   with a link to its line, and the run's output; **Rerun**, **Rerun Failed** and **Stop**.
   After a run the gutter shows ✓ / ✗. Tests get the picked run configuration's environment
   variables (and `.env`). pytest missing in the project's Python? One click installs it.
+  Checked with pytest 9, Jest 30, Vitest 5 and Go 1.27.
 - **Debug a test**: right-click its ▶ → **Debug**, or `Ctrl+Shift+F9` for the test at the caret.
   The test runner itself runs under the debugger (pytest under debugpy, `cargo test`'s binary
   under LLDB, Jest / Vitest under js-debug, `go test` under Delve), so breakpoints inside tests

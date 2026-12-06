@@ -530,6 +530,7 @@ impl Editor {
         let old = self.tree.clone();
         let lang = self.language;
         let usages = self.lsp.usages.clone();
+        let test_rows = test_rows(self.tests.as_deref());
         let window = (rope.len_bytes() > FULL_TREE_BYTES)
             .then(|| graphyne_syntax::parse_window(&rope, self.view_bytes.clone(), WINDOW_BEFORE, WINDOW_AFTER));
         self.parsing_window = window.clone();
@@ -550,7 +551,7 @@ impl Editor {
                         HashMap::new()
                     };
                     let errors = collect_errors(&tree);
-                    let lenses = build_lenses(&outline, &counts, &usages);
+                    let lenses = build_lenses(&outline, &counts, &usages, &test_rows);
                     let folds = graphyne_syntax::fold_ranges(&tree, &rope);
                     Some((tree, outline, errors, lenses, counts, folds))
                 })
@@ -665,7 +666,11 @@ impl Editor {
                     this.hunks = Arc::new(hunks);
                     this.secrets = Arc::new(secrets);
                     this.words = Arc::new(words);
+                    let moved = test_rows(tests.as_ref()) != test_rows(this.tests.as_deref());
                     this.tests = tests.map(Arc::new);
+                    if moved {
+                        this.rebuild_lenses();
+                    }
                     match http {
                         Some(h) => {
                             this.http_requests = Some(Arc::new(h.requests));
@@ -2203,7 +2208,7 @@ impl Editor {
     }
 
     fn rebuild_lenses(&mut self) {
-        self.lenses = Arc::new(build_lenses(&self.outline, &self.ident_counts, &self.lsp.usages));
+        self.lenses = Arc::new(build_lenses(&self.outline, &self.ident_counts, &self.lsp.usages, &test_rows(self.tests.as_deref())));
         self.apply_restore_top();
     }
 
@@ -2510,14 +2515,24 @@ pub(crate) fn lens_items(outline: &[OutlineItem]) -> Vec<(&OutlineItem, (String,
         .collect()
 }
 
+/// The rows of a file's tests and test groups, sorted: the test runner calls them, so a usages
+/// lens there would only ever say "no usages".
+fn test_rows(tests: Option<&EditorTests>) -> Vec<usize> {
+    let mut rows: Vec<usize> = tests.map(|t| t.items.iter().map(|i| i.line).collect()).unwrap_or_default();
+    rows.sort_unstable();
+    rows.dedup();
+    rows
+}
+
 /// `N usages` lenses: language-server reference counts when known, else same-file
-/// identifier occurrences minus the declaration.
-fn build_lenses(outline: &[OutlineItem], counts: &HashMap<String, u32>, usages: &HashMap<(String, usize), usize>) -> Vec<(usize, SharedString)> {
+/// identifier occurrences minus the declaration. None on `test_rows` (sorted).
+fn build_lenses(outline: &[OutlineItem], counts: &HashMap<String, u32>, usages: &HashMap<(String, usize), usize>, test_rows: &[usize]) -> Vec<(usize, SharedString)> {
     if !theme::usage_hints() {
         return Vec::new();
     }
     let mut lenses: Vec<(usize, SharedString)> = lens_items(outline)
         .into_iter()
+        .filter(|(i, _)| test_rows.binary_search(&i.row).is_err())
         .map(|(i, key)| {
             let uses = match usages.get(&key) {
                 Some(&n) => n as u32,

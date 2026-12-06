@@ -358,6 +358,7 @@ impl TestRunner {
         let stopped = std::mem::take(&mut self.stopping);
         let Some(run) = self.run.as_mut() else { return };
         run.elapsed = Some(run.started.elapsed());
+        let results = testing::without_left_out(run.request.framework, &run.request.items, results);
         if let Some(cmd) = &run.command {
             // A parametrized test reports each case: it failed if one of them did.
             let mut this_run: HashMap<String, Outcome> = HashMap::new();
@@ -460,10 +461,10 @@ impl TestRunner {
         cwd.ancestors().take_while(|d| d.starts_with(&self.root)).map(|d| d.join(p)).chain(std::iter::once(self.root.join(p))).find(|c| c.is_file())
     }
 
-    /// Where a result failed (or where it is, for pytest and Jest).
+    /// Where a result failed (or where it is, for pytest), when the runner said.
     fn location(&self, r: &TestResult) -> Option<(PathBuf, usize)> {
-        let file = self.resolve(r.file.as_deref()?)?;
-        Some((file, r.line.unwrap_or(0)))
+        let line = r.line?;
+        Some((self.resolve(r.file.as_deref()?)?, line))
     }
 
     /// Where the test is defined.
