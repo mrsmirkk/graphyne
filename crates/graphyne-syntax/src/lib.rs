@@ -109,7 +109,8 @@ pub struct LanguageConfig {
 }
 
 fn build(id: LanguageId, language: Language, query_src: &str) -> LanguageConfig {
-    let highlights = match Query::new(&language, query_src) {
+    let query_src = lua_match_to_match(query_src);
+    let highlights = match Query::new(&language, &query_src) {
         Ok(q) => Some(q),
         Err(err) => {
             log::warn!("highlight query for {id:?} failed to compile: {err}");
@@ -121,6 +122,118 @@ fn build(id: LanguageId, language: Language, query_src: &str) -> LanguageConfig 
         .map(|q| q.capture_names().iter().map(|n| HighlightKind::from_capture(n)).collect())
         .unwrap_or_default();
     LanguageConfig { id, language, highlights, capture_kinds }
+}
+
+/// nvim-treesitter's `#lua-match?` / `#not-lua-match?` (a Lua pattern) as tree-sitter's own
+/// `#match?` / `#not-match?` (a regex). tree-sitter ignores predicates it doesn't know, so
+/// `((identifier) @type (#lua-match? @type "^%u"))` would make every identifier a type.
+fn lua_match_to_match(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(at) = rest.find("lua-match?") {
+        out.push_str(&rest[..at]);
+        out.push_str("match?");
+        rest = &rest[at + "lua-match?".len()..];
+        // The capture, then the pattern's string literal.
+        let Some(quote) = rest.find('"') else { continue };
+        out.push_str(&rest[..=quote]);
+        rest = &rest[quote + 1..];
+        let mut pattern = String::new();
+        let mut end = rest.len();
+        let mut chars = rest.char_indices();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '\\' => {
+                    pattern.push(c);
+                    if let Some((_, next)) = chars.next() {
+                        pattern.push(next);
+                    }
+                }
+                '"' => {
+                    end = i;
+                    break;
+                }
+                _ => pattern.push(c),
+            }
+        }
+        out.push_str(&lua_pattern_to_regex(&pattern));
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A Lua pattern as a regex, written as the text of a query string literal (a regex `\` is
+/// `\\` there). Classes (`%u`, `%d`, `%w`…), escapes (`%.`) and the lazy `-` are translated;
+/// `%b` and `%f` have no regex equivalent and aren't.
+fn lua_pattern_to_regex(pattern: &str) -> String {
+    let class = |c: char| -> Option<&'static str> {
+        Some(match c.to_ascii_lowercase() {
+            'a' => "A-Za-z",
+            'd' => "0-9",
+            'l' => "a-z",
+            'u' => "A-Z",
+            'w' => "A-Za-z0-9",
+            'x' => "0-9A-Fa-f",
+            's' => "\\\\s",
+            'p' => "[:punct:]",
+            'c' => "[:cntrl:]",
+            _ => return None,
+        })
+    };
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut in_set = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '%' if i + 1 < chars.len() => {
+                let next = chars[i + 1];
+                i += 1;
+                match class(next) {
+                    Some(body) if in_set => out.push_str(body),
+                    Some(body) if next.is_ascii_uppercase() => out.push_str(&format!("[^{body}]")),
+                    Some(body) => out.push_str(&format!("[{body}]")),
+                    // An escaped character: literal.
+                    None if "\\.+*?()|[]{}^$#&-~".contains(next) => {
+                        out.push_str("\\\\");
+                        out.push(next);
+                    }
+                    None => out.push(next),
+                }
+            }
+            '[' if !in_set => {
+                in_set = true;
+                out.push('[');
+                if chars.get(i + 1) == Some(&'^') {
+                    out.push('^');
+                    i += 1;
+                }
+            }
+            ']' if in_set => {
+                in_set = false;
+                out.push(']');
+            }
+            // Lua's lazy "zero or more".
+            '-' if !in_set => out.push_str("*?"),
+            // Plain characters in Lua, special in a regex.
+            '{' | '}' | '|' => {
+                out.push_str("\\\\");
+                out.push(c);
+            }
+            '\\' => {
+                out.push(c);
+                if let Some(next) = chars.get(i + 1) {
+                    out.push(*next);
+                    i += 1;
+                }
+            }
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Lazily-built, process-wide language registry.
@@ -696,6 +809,32 @@ mod tests {
         assert_eq!(counts.get("port"), Some(&2));
         let sel = expand_selection(&tree, 35..36).unwrap();
         assert!(sel.start <= 35 && sel.end >= 36);
+    }
+
+    #[test]
+    fn lua_patterns_become_regexes() {
+        assert_eq!(lua_pattern_to_regex("^[%u@][%u%d_]+$"), "^[A-Z@][A-Z0-9_]+$");
+        assert_eq!(lua_pattern_to_regex("^%u%w*"), "^[A-Z][A-Za-z0-9]*");
+        assert_eq!(lua_pattern_to_regex("^%.%a-$"), "^\\\\.[A-Za-z]*?$");
+        assert_eq!(lua_pattern_to_regex("%S+{x}"), "[^\\\\s]+\\\\{x\\\\}");
+        assert_eq!(
+            lua_match_to_match("((identifier) @type (#lua-match? @type \"^%u\"))\n(#not-lua-match? @x \"^_\")"),
+            "((identifier) @type (#match? @type \"^[A-Z]\"))\n(#not-match? @x \"^_\")"
+        );
+
+        // In a query: only the capitalised identifier is a type.
+        let src = "fn main() { let Foo = bar; }";
+        let rope = Rope::from_str(src);
+        let config = build(LanguageId::Rust, tree_sitter_rust::LANGUAGE.into(), "((identifier) @type (#lua-match? @type \"^%u\"))");
+        let query = config.highlights.as_ref().expect("the translated query compiles");
+        let tree = parse(LanguageId::Rust, &rope, None).unwrap();
+        let mut cursor = QueryCursor::new();
+        let mut matched = Vec::new();
+        let mut captures = cursor.captures(query, tree.root_node(), src.as_bytes());
+        while let Some((m, ix)) = captures.next() {
+            matched.push(&src[m.captures[*ix].node.byte_range()]);
+        }
+        assert_eq!(matched, vec!["Foo"]);
     }
 
     #[test]
