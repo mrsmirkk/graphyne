@@ -26,14 +26,19 @@ static PYTHON: &[ServerSpec] = &[
     spec!("pylsp", "pylsp", [], "pip install python-lsp-server"),
     spec!("jedi", "jedi-language-server", [], "pip install jedi-language-server"),
 ];
+/// TypeScript 7 and newer (written in Go) has the server built in; older versions need one of
+/// the other two. [`find_typescript`] picks between them.
 static TS: &[ServerSpec] = &[
+    spec!("typescript", "tsc", ["--lsp", "--stdio"], "npm i -g typescript (version 7 or newer has the language server built in)"),
     spec!("vtsls", "vtsls", ["--stdio"], "npm i -g @vtsls/language-server"),
-    spec!("tsserver", "typescript-language-server", ["--stdio"], "npm i -g typescript-language-server typescript"),
+    spec!("tsserver", "typescript-language-server", ["--stdio"], "npm i -g typescript-language-server typescript@6"),
 ];
 static GO: &[ServerSpec] = &[spec!("gopls", "gopls", [], "go install golang.org/x/tools/gopls@latest")];
 static C_FAMILY: &[ServerSpec] = &[spec!("clangd", "clangd", [], "install LLVM (clangd)")];
 static CSHARP: &[ServerSpec] = &[
-    spec!("roslyn-ls", "roslyn-language-server", ["--stdio"], "dotnet tool install -g roslyn-language-server"),
+    // Without --autoLoadProjects it opens files outside any project (no compiler errors);
+    // its telemetry is on unless told otherwise, and Graphyne has none.
+    spec!("roslyn-ls", "roslyn-language-server", ["--stdio", "--autoLoadProjects", "--telemetryLevel", "off"], "dotnet tool install -g roslyn-language-server --prerelease"),
     spec!("csharp-ls", "csharp-ls", [], "dotnet tool install -g csharp-ls"),
 ];
 static JAVA: &[ServerSpec] = &[spec!("jdtls", "jdtls", [], "install Eclipse JDT LS")];
@@ -168,9 +173,12 @@ pub struct Launch {
 /// Graphyne installed (`managed`). Blocking (filesystem probing, sometimes a version check).
 pub fn find(lang: LanguageId, root: &Path) -> Result<(&'static ServerSpec, Launch), Option<&'static ServerSpec>> {
     let specs = specs_for(lang);
+    if std::ptr::eq(specs, TS) {
+        return find_typescript(root).ok_or(specs.first());
+    }
     for spec in specs {
         if let Some(path) = which(spec.program) {
-            return Ok((spec, Launch { program: path, args: spec.args.iter().map(|a| a.to_string()).collect(), env: Vec::new(), init_options: None }));
+            return Ok((spec, plain(spec, path)));
         }
     }
     for spec in specs {
@@ -179,4 +187,134 @@ pub fn find(lang: LanguageId, root: &Path) -> Result<(&'static ServerSpec, Launc
         }
     }
     Err(specs.first())
+}
+
+/// Servers told that Graphyne asks for problems (`textDocument.diagnostic`): Roslyn reports
+/// them no other way. Telling every server could change how the others report (some then wait
+/// to be asked about open files only); a server that declares `diagnosticProvider` on its own
+/// (TypeScript 7) is asked anyway.
+pub fn asks_for_diagnostics(server: &str) -> bool {
+    server == "roslyn-ls"
+}
+
+fn plain(spec: &ServerSpec, program: PathBuf) -> Launch {
+    Launch { program, args: spec.args.iter().map(|a| a.to_string()).collect(), env: Vec::new(), init_options: None }
+}
+
+/// The project's own TypeScript when it is 7 or newer; else, for a project without TypeScript,
+/// a global TypeScript 7; else vtsls or typescript-language-server (they use the project's
+/// TypeScript 6 or older, which TypeScript 7 can't stand in for: it has no `tsserver`); a global
+/// TypeScript 7 as the last resort.
+fn find_typescript(root: &Path) -> Option<(&'static ServerSpec, Launch)> {
+    let [native, vtsls, tsls] = TS else { return None };
+    let project = root.join("node_modules").join("typescript");
+    let project_major = typescript_major(&project);
+    if project_major.is_some_and(|m| m >= 7)
+        && let Some(exe) = typescript_exe(&project)
+    {
+        return Some((native, plain(native, exe)));
+    }
+    let global = which("tsc").and_then(|tsc| typescript_package(&tsc)).filter(|dir| typescript_major(dir).is_some_and(|m| m >= 7)).and_then(|dir| typescript_exe(&dir));
+    if project_major.is_none()
+        && let Some(exe) = &global
+    {
+        return Some((native, plain(native, exe.clone())));
+    }
+    for spec in [vtsls, tsls] {
+        if let Some(path) = which(spec.program) {
+            return Some((spec, plain(spec, path)));
+        }
+    }
+    global.map(|exe| (native, plain(native, exe)))
+}
+
+/// Major version of the `typescript` package in `dir`.
+fn typescript_major(dir: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if json["name"] != "typescript" {
+        return None;
+    }
+    json["version"].as_str()?.split('.').next()?.parse().ok()
+}
+
+/// The `typescript` package a `tsc` on PATH belongs to: npm's Windows shim sits next to
+/// `node_modules`, elsewhere `tsc` is a link to the package's `bin/tsc`.
+fn typescript_package(tsc: &Path) -> Option<PathBuf> {
+    let beside = tsc.parent()?.join("node_modules").join("typescript");
+    if typescript_major(&beside).is_some() {
+        return Some(beside);
+    }
+    let real = std::fs::canonicalize(tsc).ok()?;
+    let dir = real.parent()?.parent()?.to_path_buf();
+    typescript_major(&dir).is_some().then_some(dir)
+}
+
+/// TypeScript 7's own executable (`@typescript/typescript-<os>-<arch>`), which `bin/tsc`
+/// starts through Node; started directly, no Node process sits in between.
+fn typescript_exe(package: &Path) -> Option<PathBuf> {
+    let os = match std::env::consts::OS {
+        "windows" => "win32",
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let platform = format!("typescript-{os}-{arch}");
+    let exe = if cfg!(windows) { "tsc.exe" } else { "tsc" };
+    // Nested under the package, or hoisted next to it (`node_modules/@typescript/...`).
+    [package.join("node_modules").join("@typescript"), package.parent()?.join("@typescript")]
+        .into_iter()
+        .map(|scope| scope.join(&platform).join("lib").join(exe))
+        .find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn package(dir: &Path, version: &str, nested: bool) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("package.json"), format!(r#"{{ "name": "typescript", "version": "{version}" }}"#)).unwrap();
+        let os = match std::env::consts::OS {
+            "windows" => "win32",
+            "macos" => "darwin",
+            o => o,
+        };
+        let arch = if std::env::consts::ARCH == "aarch64" { "arm64" } else { "x64" };
+        let scope = if nested { dir.join("node_modules").join("@typescript") } else { dir.parent().unwrap().join("@typescript") };
+        let lib = scope.join(format!("typescript-{os}-{arch}")).join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join(if cfg!(windows) { "tsc.exe" } else { "tsc" }), "").unwrap();
+    }
+
+    #[test]
+    fn typescript_7_runs_its_own_server() {
+        let root = std::env::temp_dir().join(format!("graphyne-ts7-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ts = root.join("node_modules").join("typescript");
+        // Hoisted platform package (npm's usual layout in a project).
+        package(&ts, "7.0.2", false);
+        assert_eq!(typescript_major(&ts), Some(7));
+        let (spec, launch) = find_typescript(&root).expect("the project's TypeScript 7");
+        assert_eq!(spec.name, "typescript");
+        assert!(launch.program.starts_with(root.join("node_modules").join("@typescript")), "{:?}", launch.program);
+        assert_eq!(launch.args, ["--lsp", "--stdio"]);
+        // TypeScript 6 has no such executable: never started as the native server.
+        let old = root.join("old").join("node_modules").join("typescript");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("package.json"), r#"{ "name": "typescript", "version": "6.0.3" }"#).unwrap();
+        assert_eq!(typescript_major(&old), Some(6));
+        assert_eq!(typescript_exe(&old), None);
+        // A global install made by npm on Windows: the shim beside `node_modules`.
+        let prefix = root.join("prefix");
+        package(&prefix.join("node_modules").join("typescript"), "7.1.0", true);
+        std::fs::write(prefix.join("tsc.cmd"), "").unwrap();
+        let found = typescript_package(&prefix.join("tsc.cmd")).unwrap();
+        assert!(typescript_exe(&found).unwrap().starts_with(found.join("node_modules")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

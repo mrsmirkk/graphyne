@@ -27,7 +27,8 @@ enum Slot {
     Running(Arc<LspClient>),
     Missing { program: &'static str, hint: &'static str, offer: Option<Offer> },
     Installing { title: &'static str, message: String },
-    Failed(String),
+    /// The server that was started, and why it stopped.
+    Failed { server: String, error: String },
     NoServer,
 }
 
@@ -89,8 +90,9 @@ impl LspStore {
                         }
                         Err(None) => return Err(Slot::NoServer),
                     };
-                    let client = LspClient::spawn(spec.name, &launch, &root).map_err(|e| Slot::Failed(format!("{e:#}")))?;
-                    client.clone().initialize().await.map_err(|e| Slot::Failed(format!("{e:#}")))?;
+                    let failed = |e: anyhow::Error| Slot::Failed { server: spec.name.to_string(), error: format!("{e:#}") };
+                    let client = LspClient::spawn(spec.name, &launch, &root).map_err(failed)?;
+                    client.clone().initialize().await.map_err(failed)?;
                     Ok(client)
                 })
                 .await;
@@ -102,8 +104,8 @@ impl LspStore {
                         this.pump(client, cx);
                     }
                     Err(slot) => {
-                        if let Slot::Failed(err) = &slot {
-                            cx.emit(LspStoreEvent::Notify(format!("Language server failed to start: {err}"), true));
+                        if let Slot::Failed { server, error } = &slot {
+                            cx.emit(LspStoreEvent::Notify(format!("{server} failed to start: {error}"), true));
                         }
                         let installable = matches!(&slot, Slot::Missing { offer: Some(o), .. } if o.blocked.is_none());
                         this.slots.insert(lang, slot);
@@ -227,7 +229,7 @@ impl LspStore {
                 let name = client.name.clone();
                 for slot in self.slots.values_mut() {
                     if matches!(slot, Slot::Running(c) if c.name == name) {
-                        *slot = Slot::Failed("server exited".into());
+                        *slot = Slot::Failed { server: name.clone(), error: "server exited".into() };
                     }
                 }
                 self.progress.retain(|(s, _), _| *s != name);
@@ -259,7 +261,7 @@ impl LspStore {
             Some(Slot::Starting) => ServerStatus::Starting,
             Some(Slot::Missing { program, hint, offer }) => ServerStatus::Missing { program, hint, offer: offer.clone() },
             Some(Slot::Installing { title, message }) => ServerStatus::Installing { title, message: message.clone() },
-            Some(Slot::Failed(e)) => ServerStatus::Failed { server: graphyne_lsp::servers::specs_for(lang).first().map(|s| s.name).unwrap_or("server").into(), error: e.clone() },
+            Some(Slot::Failed { server, error }) => ServerStatus::Failed { server: server.clone(), error: error.clone() },
             Some(Slot::Running(c)) => match self.progress.iter().find(|((s, _), _)| *s == c.name) {
                 Some((_, msg)) => ServerStatus::Indexing { server: c.name.clone(), message: msg.clone() },
                 None => ServerStatus::Ready { server: c.name.clone() },

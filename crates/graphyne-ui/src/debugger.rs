@@ -329,7 +329,7 @@ impl Debugger {
             let Some(vars) = s.children.get(&reference) else { return };
             for v in vars.iter().take(300) {
                 let expanded = v.reference > 0 && s.expanded.contains(&v.reference);
-                rows.push(VarRow { depth, name: v.name.clone(), value: v.value.clone(), type_name: v.type_name.clone(), reference: v.reference, expanded, is_scope: false });
+                rows.push(VarRow { depth, name: v.name.clone(), value: one_line(&v.value), type_name: v.type_name.clone(), reference: v.reference, expanded, is_scope: false });
                 if expanded && depth < 8 {
                     walk(s, v.reference, depth + 1, rows);
                 }
@@ -805,6 +805,14 @@ impl Debugger {
     }
 }
 
+/// A value on one row: js-debug gives a function with its source, line breaks and all.
+fn one_line(value: &str) -> String {
+    if !value.contains('\n') {
+        return value.to_string();
+    }
+    value.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 /// A run configuration's arguments, variables and working folder in the launch: in the
 /// launch request (`args`, `env`, `cwd`, as debugpy, js-debug, CodeLLDB, netcoredbg, Delve and
 /// PHP name them), or on the command line of a program Graphyne starts itself (Ruby, a JVM).
@@ -838,6 +846,12 @@ fn apply_settings(r: &mut adapters::Resolved, s: &graphyne_core::run_config::Run
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multi_line_values_fit_one_row() {
+        assert_eq!(one_line("ƒ require(path) {\r\n    return mod.require(path);\r\n  }"), "ƒ require(path) { return mod.require(path); }");
+        assert_eq!(one_line("'two  spaces'"), "'two  spaces'");
+    }
 
     #[test]
     fn settings_reach_the_launch_request() {

@@ -40,6 +40,9 @@
   `rust-analyzer`, `pyright-langserver` (или `basedpyright`, `pylsp`), `gopls`, `clangd`,
   `vtsls` / `typescript-language-server`, `lua-language-server` и т.д. Без сервера работают
   подсветка синтаксиса и автодополнение по словам из файла.
+- **TypeScript 7** несёт языковой сервер в себе, Graphyne берёт его: сначала TypeScript проекта
+  (`node_modules`), иначе глобальный (`npm i -g typescript`). Проекты на TypeScript 6 и более
+  ранних версиях по-прежнему работают через `vtsls` / `typescript-language-server`.
 - **PHP, Ruby, C#, Java, Kotlin, Scala** — сервер ставится в один клик: при открытии файла
   Graphyne предлагает карточку «Code insight for …» (или щёлкните по значку ⚡). Сервер кладётся
   в папку Graphyne (`%APPDATA%\Graphyne\lsp`), не в глобальные npm / gem / dotnet. Нужен сам язык:

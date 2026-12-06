@@ -32,15 +32,32 @@ pub enum ServerEvent {
     Exited,
 }
 
-type Pending = Arc<Mutex<HashMap<i64, flume::Sender<Result<Value, String>>>>>;
+type Pending = Arc<Mutex<HashMap<i64, flume::Sender<Result<Value, RpcError>>>>>;
+
+/// JSON-RPC `MethodNotFound`.
+const METHOD_NOT_FOUND: i64 = -32601;
+
+/// A request's error answer.
+#[derive(Debug)]
+struct RpcError {
+    code: i64,
+    message: String,
+}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
 
 pub struct LspClient {
     pub name: String,
     pub root: PathBuf,
     tx: flume::Sender<Value>,
     pending: Pending,
-    next_id: AtomicI64,
+    next_id: Arc<AtomicI64>,
     caps: RwLock<Value>,
+    pull: Arc<Pull>,
     init_options: Option<Value>,
     events: flume::Receiver<ServerEvent>,
     child: Mutex<Option<Child>>,
@@ -97,6 +114,10 @@ impl LspClient {
         let (ev_tx, ev_rx) = flume::unbounded::<ServerEvent>();
         let pending: Pending = Arc::default();
         let alive = Arc::new(AtomicBool::new(true));
+        let next_id = Arc::new(AtomicI64::new(1));
+        let (wake_tx, wake_rx) = flume::unbounded::<Wake>();
+        let pull = Arc::new(Pull { open: Mutex::default(), providers: Mutex::default(), inter_file: AtomicBool::new(false), wake: wake_tx });
+        let pull_events = ev_tx.clone();
 
         let label = name.to_string();
         std::thread::Builder::new().name(format!("lsp-{label}-write")).spawn(move || {
@@ -129,6 +150,7 @@ impl LspClient {
             let alive = alive.clone();
             let reply_tx = tx.clone();
             let root = root.to_path_buf();
+            let pull = pull.clone();
             std::thread::Builder::new().name(format!("lsp-{label}-read")).spawn(move || {
                 let mut reader = BufReader::new(stdout);
                 loop {
@@ -153,7 +175,7 @@ impl LspClient {
                             let Some(id) = id.as_i64() else { continue };
                             if let Some(waiter) = pending.lock().remove(&id) {
                                 let result = match msg.get("error") {
-                                    Some(err) => Err(err.get("message").and_then(Value::as_str).unwrap_or("request failed").to_string()),
+                                    Some(err) => Err(RpcError { code: err["code"].as_i64().unwrap_or(0), message: err.get("message").and_then(Value::as_str).unwrap_or("request failed").to_string() }),
                                     None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
                                 };
                                 let _ = waiter.send(result);
@@ -181,12 +203,25 @@ impl LspClient {
                                                     v
                                                 }
                                                 (Some("python.analysis"), _) => json!({ "diagnosticMode": "workspace" }),
+                                                // vscode-css-language-server reads `lint` from it and fails on null.
+                                                (Some("css" | "scss" | "less"), _) => json!({}),
                                                 _ => Value::Null,
                                             })
                                             .collect(),
                                     ))
                                 }
                                 "workspace/workspaceFolders" => Some(json!([{ "uri": path_to_uri(&root), "name": crate::convert::path_key(&root) }])),
+                                // Roslyn says only now that it answers `textDocument/diagnostic`.
+                                "client/registerCapability" => {
+                                    for r in params["registrations"].as_array().into_iter().flatten().filter(|r| r["method"] == "textDocument/diagnostic") {
+                                        pull.add(&r["registerOptions"]);
+                                    }
+                                    Some(Value::Null)
+                                }
+                                "workspace/diagnostic/refresh" => {
+                                    pull.wake(Wake::All);
+                                    Some(Value::Null)
+                                }
                                 "workspace/applyEdit" => {
                                     let edits = parse_workspace_edit(params.get("edit").unwrap_or(&Value::Null));
                                     let _ = ev_tx.send(ServerEvent::ApplyEdit { id: id.clone(), edits });
@@ -243,10 +278,16 @@ impl LspClient {
                 }
                 alive.store(false, Ordering::SeqCst);
                 for (_, waiter) in pending.lock().drain() {
-                    let _ = waiter.send(Err("language server exited".into()));
+                    let _ = waiter.send(Err(RpcError { code: 0, message: "language server exited".into() }));
                 }
+                let _ = pull.wake.send(Wake::Stop);
                 let _ = ev_tx.send(ServerEvent::Exited);
             })?;
+        }
+
+        {
+            let (pull, pending, tx, next_id, alive) = (pull.clone(), pending.clone(), tx.clone(), next_id.clone(), alive.clone());
+            std::thread::Builder::new().name(format!("lsp-{name}-pull")).spawn(move || pull_loop(&pull, &wake_rx, &pending, &tx, &next_id, &alive, &pull_events))?;
         }
 
         Ok(Arc::new(Self {
@@ -254,8 +295,9 @@ impl LspClient {
             root: root.to_path_buf(),
             tx,
             pending,
-            next_id: AtomicI64::new(1),
+            next_id,
             caps: RwLock::new(Value::Null),
+            pull,
             init_options: launch.init_options.clone(),
             events: ev_rx,
             child: Mutex::new(Some(child)),
@@ -298,6 +340,7 @@ impl LspClient {
     }
 
     pub fn notify(&self, method: &str, params: Value) {
+        self.pull.document(method, &params);
         let _ = self.tx.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
     }
 
@@ -315,13 +358,17 @@ impl LspClient {
             "rootUri": root_uri,
             "rootPath": self.root.to_string_lossy(),
             "workspaceFolders": [{ "uri": root_uri, "name": name }],
-            "capabilities": client_capabilities(),
+            "capabilities": client_capabilities(&self.name),
         });
         if let Some(options) = &self.init_options {
             params["initializationOptions"] = options.clone();
         }
         let result = self.request("initialize", params).await?;
-        *self.caps.write() = result.get("capabilities").cloned().unwrap_or(Value::Null);
+        let caps = result.get("capabilities").cloned().unwrap_or(Value::Null);
+        if let Some(provider) = caps.get("diagnosticProvider").filter(|p| p.is_object()) {
+            self.pull.add(provider);
+        }
+        *self.caps.write() = caps;
         self.notify("initialized", json!({}));
         Ok(())
     }
@@ -382,6 +429,168 @@ impl LspClient {
     }
 }
 
+/// Pull diagnostics: servers that report problems only when asked (`textDocument/diagnostic`:
+/// TypeScript 7, Roslyn) are asked about every open document after it opens or changes; the
+/// answers arrive as [`ServerEvent::Diagnostics`], like pushed ones.
+struct Pull {
+    /// Documents the server was told are open: URI and language.
+    open: Mutex<Vec<(String, String)>>,
+    /// What to ask: one provider, or several by `identifier` (Roslyn: syntax, compiler,
+    /// analyzers…), each answering for part of the problems. Empty: the server pushes them.
+    providers: Mutex<Vec<Provider>>,
+    /// A change in one file can change other files' problems: ask about all open ones.
+    inter_file: AtomicBool,
+    wake: flume::Sender<Wake>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Provider {
+    identifier: Option<String>,
+    /// Languages it answers for; `None`: every document.
+    languages: Option<Vec<String>>,
+}
+
+impl Provider {
+    /// From `diagnosticProvider` or a registration's `registerOptions`.
+    fn from_options(options: &Value) -> Self {
+        let languages = options["documentSelector"].as_array().and_then(|filters| filters.iter().map(|f| f["language"].as_str().map(str::to_string)).collect::<Option<Vec<_>>>());
+        Provider { identifier: options["identifier"].as_str().map(str::to_string), languages }
+    }
+
+    fn serves(&self, language: &str) -> bool {
+        self.languages.as_ref().is_none_or(|l| l.iter().any(|x| x == language))
+    }
+}
+
+enum Wake {
+    Document(String),
+    /// Every open document.
+    All,
+    /// The server exited.
+    Stop,
+}
+
+impl Pull {
+    fn add(&self, options: &Value) {
+        self.inter_file.fetch_or(options["interFileDependencies"].as_bool().unwrap_or(false), Ordering::SeqCst);
+        self.providers.lock().push(Provider::from_options(options));
+        self.wake(Wake::All);
+    }
+
+    fn document(&self, method: &str, params: &Value) {
+        let Some(uri) = params["textDocument"]["uri"].as_str().map(str::to_string) else { return };
+        match method {
+            "textDocument/didOpen" => {
+                let language = params["textDocument"]["languageId"].as_str().unwrap_or_default().to_string();
+                self.open.lock().push((uri.clone(), language));
+                self.wake(Wake::Document(uri));
+            }
+            "textDocument/didChange" | "textDocument/didSave" => {
+                let all = self.inter_file.load(Ordering::SeqCst);
+                self.wake(if all { Wake::All } else { Wake::Document(uri) });
+            }
+            "textDocument/didClose" => self.open.lock().retain(|(u, _)| *u != uri),
+            _ => {}
+        }
+    }
+
+    fn wake(&self, wake: Wake) {
+        if !self.providers.lock().is_empty() {
+            let _ = self.wake.send(wake);
+        }
+    }
+}
+
+/// Wait for a reason to ask, let typing settle, then ask about each document in turn. Ends
+/// when the server exits (the events channel then closes, and the client can go).
+#[allow(clippy::too_many_arguments)]
+fn pull_loop(pull: &Pull, wake: &flume::Receiver<Wake>, pending: &Pending, tx: &flume::Sender<Value>, next_id: &AtomicI64, alive: &AtomicBool, events: &flume::Sender<ServerEvent>) {
+    while let Ok(first) = wake.recv() {
+        if !matches!(first, Wake::Stop) {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let mut all = false;
+        let mut asked: Vec<String> = Vec::new();
+        for w in std::iter::once(first).chain(wake.try_iter()) {
+            match w {
+                Wake::Stop => return,
+                Wake::All => all = true,
+                Wake::Document(u) if !asked.contains(&u) => asked.push(u),
+                Wake::Document(_) => {}
+            }
+        }
+        let open = pull.open.lock().clone();
+        let docs: Vec<(String, String)> = open.into_iter().filter(|(u, _)| all || asked.contains(u)).collect();
+        for (uri, language) in docs {
+            let providers: Vec<Provider> = pull.providers.lock().iter().filter(|p| p.serves(&language)).cloned().collect();
+            let mut found: Vec<(PathBuf, Vec<Diag>)> = Vec::new();
+            let mut answered = false;
+            for provider in providers {
+                if !alive.load(Ordering::SeqCst) {
+                    return;
+                }
+                let id = next_id.fetch_add(1, Ordering::SeqCst);
+                let (stx, srx) = flume::bounded(1);
+                pending.lock().insert(id, stx);
+                let mut params = json!({ "textDocument": { "uri": uri } });
+                if let Some(identifier) = &provider.identifier {
+                    params["identifier"] = json!(identifier);
+                }
+                if tx.send(json!({ "jsonrpc": "2.0", "id": id, "method": "textDocument/diagnostic", "params": params })).is_err() {
+                    return;
+                }
+                match srx.recv_timeout(std::time::Duration::from_secs(60)) {
+                    Ok(Ok(report)) => {
+                        answered = true;
+                        for (path, diagnostics) in pulled_diagnostics(&uri, &report) {
+                            match found.iter_mut().find(|(p, _)| *p == path) {
+                                Some((_, all)) => all.extend(diagnostics),
+                                None => found.push((path, diagnostics)),
+                            }
+                        }
+                    }
+                    // Declared but not answered (vscode-css-language-server does so when the
+                    // client doesn't say it asks): it pushes instead, so stop asking.
+                    Ok(Err(e)) if e.code == METHOD_NOT_FOUND => {
+                        pull.providers.lock().retain(|p| *p != provider);
+                    }
+                    Ok(Err(e)) => log::debug!("textDocument/diagnostic {uri}: {e}"),
+                    Err(_) => {
+                        pending.lock().remove(&id);
+                    }
+                }
+            }
+            if answered {
+                for (path, diagnostics) in found {
+                    let _ = events.send(ServerEvent::Diagnostics { path, version: None, diagnostics });
+                }
+            }
+        }
+    }
+}
+
+/// A `DocumentDiagnosticReport` → problems per file (the document's own, plus any related
+/// documents the server reported in full). `unchanged` reports carry none.
+fn pulled_diagnostics(uri: &str, report: &Value) -> Vec<(PathBuf, Vec<Diag>)> {
+    let mut out = Vec::new();
+    let mut add = |uri: &str, report: &Value| {
+        if report["kind"] != "full" {
+            return;
+        }
+        let params = json!({ "uri": uri, "diagnostics": report["items"] });
+        if let (Some((_, _, diagnostics)), Some(path)) = (parse_diagnostics(&params), uri_to_path(uri)) {
+            out.push((path, diagnostics));
+        }
+    };
+    add(uri, report);
+    if let Some(related) = report["relatedDocuments"].as_object() {
+        for (uri, report) in related {
+            add(uri, report);
+        }
+    }
+    out
+}
+
 struct CancelOnDrop {
     id: i64,
     tx: flume::Sender<Value>,
@@ -405,8 +614,8 @@ impl Drop for LspClient {
     }
 }
 
-fn client_capabilities() -> Value {
-    json!({
+fn client_capabilities(server: &str) -> Value {
+    let mut caps = json!({
         "general": { "positionEncodings": ["utf-16"] },
         // rust-analyzer: code-action edits may carry `$0` / `${0:name}` caret markers.
         "experimental": { "snippetTextEdit": true },
@@ -416,7 +625,9 @@ fn client_capabilities() -> Value {
             "workspaceFolders": true,
             "applyEdit": true,
             "workspaceEdit": { "documentChanges": true },
-            "didChangeWatchedFiles": { "dynamicRegistration": false }
+            "didChangeWatchedFiles": { "dynamicRegistration": false },
+            // A pulling server says when to ask again (Roslyn: once the project has loaded).
+            "diagnostics": { "refreshSupport": true }
         },
         "textDocument": {
             "synchronization": { "didSave": true, "willSave": false, "dynamicRegistration": false },
@@ -456,5 +667,45 @@ fn client_capabilities() -> Value {
                 "resolveSupport": { "properties": ["edit"] }
             }
         }
-    })
+    });
+    if crate::servers::asks_for_diagnostics(server) {
+        caps["textDocument"]["diagnostic"] = json!({ "dynamicRegistration": true, "relatedDocumentSupport": false });
+    }
+    caps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pulled_reports_become_diagnostics() {
+        let uri = if cfg!(windows) { "file:///C:/p/app.ts" } else { "file:///p/app.ts" };
+        let other = if cfg!(windows) { "file:///C:/p/lib.ts" } else { "file:///p/lib.ts" };
+        let item = json!({ "range": { "start": { "line": 4, "character": 6 }, "end": { "line": 4, "character": 12 } }, "message": "Type 'number' is not assignable to type 'string'.", "severity": 1 });
+        let report = json!({ "kind": "full", "items": [item], "relatedDocuments": { other: { "kind": "full", "items": [] } } });
+        let got = pulled_diagnostics(uri, &report);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].0, uri_to_path(uri).unwrap());
+        assert_eq!(got[0].1[0].message, "Type 'number' is not assignable to type 'string'.");
+        assert!(got[1].1.is_empty(), "a related document reported clean is cleared");
+        // Nothing new: the problems shown stay.
+        assert!(pulled_diagnostics(uri, &json!({ "kind": "unchanged", "resultId": "1" })).is_empty());
+    }
+
+    #[test]
+    fn providers_answer_for_their_languages() {
+        // Roslyn's Razor provider, and its C# ones without a selector.
+        let razor = Provider::from_options(&json!({ "identifier": "razor", "documentSelector": [{ "language": "aspnetcorerazor", "pattern": "**/*.razor" }] }));
+        assert!(razor.serves("aspnetcorerazor") && !razor.serves("csharp"));
+        let syntax = Provider::from_options(&json!({ "identifier": "syntax", "interFileDependencies": true }));
+        assert_eq!(syntax.identifier.as_deref(), Some("syntax"));
+        assert!(syntax.serves("csharp"));
+    }
+
+    #[test]
+    fn only_roslyn_is_told_problems_are_asked_for() {
+        assert_eq!(client_capabilities("roslyn-ls")["textDocument"]["diagnostic"]["dynamicRegistration"], true);
+        assert!(client_capabilities("pyright")["textDocument"].get("diagnostic").is_none());
+    }
 }

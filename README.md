@@ -139,6 +139,10 @@ single portable `.exe`.
   `pylsp`, `gopls`, `clangd`, `vtsls` / `typescript-language-server`, `lua-language-server`,
   `dart language-server` and more. Without one, Graphyne still highlights and completes words from
   the file.
+- **TypeScript 7** has its language server built in, and Graphyne uses it: the project's own
+  TypeScript first (`node_modules`), else a global one (`npm i -g typescript`). A project on
+  TypeScript 6 or older keeps `vtsls` / `typescript-language-server`. Servers that report problems
+  only when asked (TypeScript 7, Roslyn for C#) are asked after every change.
 - **One-click install** for languages whose server rarely comes with the toolchain: open a file and
   a card offers it (or click the ⚡ Smart Mode icon). Graphyne puts the server in its own folder
   (`%APPDATA%\Graphyne\lsp`), not in your global npm / gem / dotnet setup, with pinned versions
