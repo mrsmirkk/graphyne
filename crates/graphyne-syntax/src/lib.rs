@@ -244,6 +244,59 @@ pub fn parse(id: LanguageId, rope: &Rope, old: Option<&Tree>) -> Option<Tree> {
     let config = config_for(id)?;
     let mut parser = Parser::new();
     parser.set_language(&config.language).ok()?;
+    run_parser(&mut parser, rope, old)
+}
+
+/// Parse only `range` of `rope` — the part of a big file around the view (see
+/// [`parse_window`]): a whole file's tree takes some 45 times its size. Offsets stay the
+/// buffer's; nothing outside the range has nodes. `old` may cover another range.
+pub fn parse_range(id: LanguageId, rope: &Rope, range: Range<usize>, old: Option<&Tree>) -> Option<Tree> {
+    let config = config_for(id)?;
+    let mut parser = Parser::new();
+    parser.set_language(&config.language).ok()?;
+    let point = |byte: usize| {
+        let row = rope.byte_to_line(byte);
+        Point { row, column: byte - rope.line_to_byte(row) }
+    };
+    let range = tree_sitter::Range { start_byte: range.start, end_byte: range.end, start_point: point(range.start), end_point: point(range.end) };
+    parser.set_included_ranges(&[range]).ok()?;
+    run_parser(&mut parser, rope, old)
+}
+
+/// The range of a big file to parse for a view showing the bytes `view`: about `before` bytes
+/// above it and `after` below. It starts and ends at lines that begin with code in their first
+/// column — top-level items, so the parse neither starts nor ends inside a block, string or
+/// comment. A line too long for that (a minified file) is cut where the bytes are wanted.
+pub fn parse_window(rope: &Rope, view: Range<usize>, before: usize, after: usize) -> Range<usize> {
+    let len = rope.len_bytes();
+    let view = view.start.min(len)..view.end.min(len).max(view.start.min(len));
+    let boundary = |byte: usize| rope.char_to_byte(rope.byte_to_char(byte));
+    let want_start = view.start.saturating_sub(before);
+    let want_end = (view.end + after).min(len);
+
+    let row = rope.byte_to_line(want_start);
+    let top_level = |r: usize| rope.line(r).chars().next().is_some_and(|c| !c.is_whitespace() && !matches!(c, '}' | ')' | ']'));
+    let start_row = (row.saturating_sub(2000)..=row).rev().find(|&r| top_level(r)).unwrap_or(row);
+    let mut start = rope.line_to_byte(start_row);
+    if want_start - start.min(want_start) > before * 4 {
+        start = boundary(want_start);
+    }
+
+    // The end: before the next top-level line, so the last item isn't cut either.
+    let end_row = rope.byte_to_line(want_end);
+    let lines = rope.len_lines();
+    let mut end = match (end_row + 1..lines.min(end_row + 2000)).find(|&r| top_level(r)) {
+        Some(r) => rope.line_to_byte(r),
+        None if end_row + 1 >= lines => len,
+        None => rope.line_to_byte(end_row + 1),
+    };
+    if end > want_end + after * 4 {
+        end = boundary(want_end);
+    }
+    start.min(view.start)..end.max(view.end)
+}
+
+fn run_parser(parser: &mut Parser, rope: &Rope, old: Option<&Tree>) -> Option<Tree> {
     let len = rope.len_bytes();
     let mut callback = |byte: usize, _: Point| -> &[u8] {
         if byte >= len {
@@ -643,6 +696,46 @@ mod tests {
         assert_eq!(counts.get("port"), Some(&2));
         let sel = expand_selection(&tree, 35..36).unwrap();
         assert!(sel.start <= 35 && sel.end >= 36);
+    }
+
+    #[test]
+    fn a_big_file_is_parsed_around_the_view() {
+        // 2,000 functions of 6 lines with a block comment in each, ~350 KB.
+        let src: String = (0..2000)
+            .map(|i| format!("/* item {i}\n   {{ not code }} */\nfn f{i}(x: u32) -> u32 {{\n    let y = x + {i};\n    y * 2\n}}\n"))
+            .collect();
+        let rope = Rope::from_str(&src);
+        let view_start = src.find("fn f1000(").unwrap();
+        let view = view_start..view_start + 2000;
+
+        let window = parse_window(&rope, view.clone(), 10_000, 20_000);
+        assert!(window.start <= view.start && window.end >= view.end);
+        assert!(window.start >= view.start - 10_200 && window.end <= view.end + 20_200, "{window:?}");
+        // It starts at a top-level line, not inside a comment or a body; ends at a line end.
+        assert!(src[window.start..].starts_with("/* item") || src[window.start..].starts_with("fn f"), "{:?}", &src[window.start..window.start + 20]);
+        assert!(src[..window.end].ends_with('\n'));
+
+        let tree = parse_range(LanguageId::Rust, &rope, window.clone(), None).expect("parse");
+        let root = tree.root_node();
+        assert!(root.start_byte() >= window.start && root.end_byte() <= window.end);
+        assert!(!root.has_error(), "a window from a top-level line parses cleanly");
+        // Highlights keep the buffer's offsets; nothing is coloured outside the window.
+        let spans = highlight(LanguageId::Rust, &tree, &rope, view.clone());
+        assert!(spans.iter().any(|s| s.kind == HighlightKind::Function && &src[s.range.clone()] == "f1000"));
+        assert!(highlight(LanguageId::Rust, &tree, &rope, 0..1000).is_empty());
+
+        // The view moves on: the old tree is reused for the new window.
+        let far = src.find("fn f1900(").unwrap();
+        let window2 = parse_window(&rope, far..far + 2000, 10_000, 20_000);
+        let tree2 = parse_range(LanguageId::Rust, &rope, window2, Some(&tree)).expect("reparse");
+        let spans = highlight(LanguageId::Rust, &tree2, &rope, far..far + 2000);
+        assert!(spans.iter().any(|s| s.kind == HighlightKind::Function && &src[s.range.clone()] == "f1900"));
+
+        // One minified line: cut at byte offsets, not at the (whole-file) line.
+        let line = "{\"a\":[1,2,3],\"b\":\"x\"},".repeat(20_000);
+        let rope = Rope::from_str(&line);
+        let w = parse_window(&rope, 0..16_000, 10_000, 20_000);
+        assert_eq!(w, 0..36_000);
     }
 
     #[test]

@@ -55,6 +55,15 @@ const MAX_RENDER_COLS: usize = 4000;
 /// Above this size a buffer is edited as plain text: no syntax tree, git gutter diff or
 /// full-text analysis (each would re-scan the whole file after every keystroke).
 const LARGE_FILE_BYTES: usize = 16 * 1024 * 1024;
+/// Above this size only the part around the view is parsed (a whole file's syntax tree takes
+/// some 45 times its size: 220 MB for 5 MB of Rust): highlighting follows the view, while the
+/// outline, folding, syntax errors and same-file usages, which need the whole tree, are off.
+const FULL_TREE_BYTES: usize = 2 * 1024 * 1024;
+/// The parsed window around the view of a bigger file: this much above it and below it.
+const WINDOW_BEFORE: usize = 128 * 1024;
+const WINDOW_AFTER: usize = 256 * 1024;
+/// The window is parsed again once the view comes this close to one of its ends.
+const WINDOW_MARGIN: usize = 32 * 1024;
 
 #[derive(Clone, Debug)]
 pub enum EditorEvent {
@@ -188,6 +197,12 @@ pub struct Editor {
     /// Fold arrows for unfolded regions show while the mouse is over the gutter.
     mouse_in_gutter: bool,
     tree: Option<Tree>,
+    /// The bytes `tree` covers when only a window of a big file is parsed (`None`: all).
+    tree_window: Option<Range<usize>>,
+    /// The window being parsed now.
+    parsing_window: Option<Range<usize>>,
+    /// The bytes on screen at the last paint (where a big file's window goes).
+    view_bytes: Range<usize>,
     reparse_task: Option<Task<()>>,
     analysis_task: Option<Task<()>>,
     pub outline: Arc<Vec<OutlineItem>>,
@@ -273,6 +288,9 @@ impl Editor {
             hidden: Vec::new(),
             mouse_in_gutter: false,
             tree: None,
+            tree_window: None,
+            parsing_window: None,
+            view_bytes: 0..0,
             reparse_task: None,
             analysis_task: None,
             outline: Arc::new(Vec::new()),
@@ -512,9 +530,18 @@ impl Editor {
         let old = self.tree.clone();
         let lang = self.language;
         let usages = self.lsp.usages.clone();
+        let window = (rope.len_bytes() > FULL_TREE_BYTES)
+            .then(|| graphyne_syntax::parse_window(&rope, self.view_bytes.clone(), WINDOW_BEFORE, WINDOW_AFTER));
+        self.parsing_window = window.clone();
         self.reparse_task = Some(cx.spawn(async move |this, cx| {
+            let parsed_window = window.clone();
             let result = cx
                 .background_spawn(async move {
+                    if let Some(window) = window {
+                        // Highlighting only: the rest needs the whole file's tree.
+                        let tree = graphyne_syntax::parse_range(lang, &rope, window, old.as_ref())?;
+                        return Some((tree, Vec::new(), Vec::new(), Vec::new(), HashMap::new(), Vec::new()));
+                    }
                     let tree = graphyne_syntax::parse(lang, &rope, old.as_ref())?;
                     let outline = graphyne_syntax::outline(&tree, &rope);
                     let counts = if rope.len_bytes() < 8 * 1024 * 1024 {
@@ -532,6 +559,8 @@ impl Editor {
             this.update(cx, |this, cx| {
                 if this.buffer.version() == version {
                     this.tree = Some(tree);
+                    this.tree_window = parsed_window;
+                    this.parsing_window = None;
                     this.outline = Arc::new(outline);
                     this.syntax_errors = Arc::new(errors);
                     this.lenses = Arc::new(lenses);
@@ -544,6 +573,36 @@ impl Editor {
             })
             .ok();
         }));
+    }
+
+    /// A big file: note the bytes on screen (`rows` rows from the top) and parse a new window
+    /// when they come near an end of the parsed (or being parsed) one.
+    fn follow_view_with_window(&mut self, rows: f32, cx: &mut Context<Self>) {
+        let len = self.buffer.len_bytes();
+        if len <= FULL_TREE_BYTES || self.is_large() || !graphyne_syntax::supports(self.language) {
+            return;
+        }
+        // No folds, wraps or lenses in such a file: a display row is a buffer row.
+        let rope = self.buffer.rope();
+        let lines = rope.len_lines();
+        let top = (self.view_state().2.max(0.) as usize).min(lines.saturating_sub(1));
+        let last = (top + rows.ceil() as usize + 1).min(lines.saturating_sub(1));
+        let start = rope.line_to_byte(top);
+        // Rows are drawn only so far (a minified line is the whole file).
+        let last_start = rope.line_to_byte(last);
+        let end = (if last + 1 >= lines { len } else { rope.line_to_byte(last + 1) }).min(last_start + MAX_RENDER_COLS * 4);
+        self.view_bytes = start..end.max(start);
+        let window = match (&self.parsing_window, &self.tree, &self.tree_window) {
+            (Some(w), _, _) | (None, Some(_), Some(w)) => w,
+            // Nothing parsed and nothing under way: the first parse is scheduled elsewhere.
+            (None, None, _) => return,
+            // A whole tree (the file grew past the limit): fine until the next edit.
+            (None, Some(_), None) => return,
+        };
+        let covered = (window.start == 0 || start >= window.start + WINDOW_MARGIN) && (window.end >= len || end + WINDOW_MARGIN <= window.end);
+        if !covered {
+            self.schedule_reparse(cx);
+        }
     }
 
     fn load_git_base(&mut self, cx: &mut Context<Self>) {
@@ -753,6 +812,11 @@ impl Editor {
         if let Some(tree) = self.tree.as_mut() {
             for delta in deltas {
                 graphyne_syntax::apply_edit(tree, delta);
+            }
+        }
+        if let Some(w) = self.tree_window.as_mut() {
+            for d in deltas {
+                *w = shift_byte(w.start, d)..shift_byte(w.end, d);
             }
         }
         for d in deltas {
@@ -1679,7 +1743,8 @@ impl Editor {
     /// Char range of the expression a postfix template applies to, from a parse of the
     /// buffer with `.key` removed (incremental on the current tree).
     fn postfix_receiver(&self, dot_char: usize, key_end: usize) -> Option<Range<usize>> {
-        if !graphyne_syntax::supports(self.language) || self.buffer.len_bytes() > 4 * 1024 * 1024 {
+        // A big file has no whole tree to reparse incrementally.
+        if !graphyne_syntax::supports(self.language) || self.buffer.len_bytes() > FULL_TREE_BYTES {
             return None;
         }
         let current = self.buffer.rope();
@@ -2328,6 +2393,17 @@ fn line_x_end(kind: &RowKind) -> Pixels {
     }
 }
 
+/// Where the byte offset `b` is after the edit `d`.
+fn shift_byte(b: usize, d: &EditDelta) -> usize {
+    if b <= d.start_byte {
+        b
+    } else if b >= d.old_end_byte {
+        b - d.old_end_byte + d.new_end_byte
+    } else {
+        d.new_end_byte
+    }
+}
+
 fn floor_char_boundary(s: &str, max: usize) -> usize {
     if max >= s.len() {
         return s.len();
@@ -2661,7 +2737,7 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             let focused = prepaint_editor.read(cx).focus_handle.is_focused(window);
             let wrap_setting = crate::app_settings::get(cx).soft_wrap;
             // Autoscroll before computing the viewport.
-            prepaint_editor.update(cx, |e, _| {
+            prepaint_editor.update(cx, |e, cx| {
                 let digits = (e.buffer.len_lines().max(1) as f32).log10().floor() as usize + 1;
                 let blame_w = if e.blame.is_some() { char_width * blame::BLAME_CHARS as f32 + px(14.) } else { px(0.) };
                 let test_w = if e.tests.is_some() || e.http_requests.is_some() { px(TEST_W) } else { px(0.) };
@@ -2701,6 +2777,7 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                     e.center_on_cursor = false;
                 }
                 e.scroll_y = e.scroll_y.max(px(0.));
+                e.follow_view_with_window(bounds.size.height / line_height, cx);
             });
 
             let e = prepaint_editor.read(cx);

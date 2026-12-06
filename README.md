@@ -116,7 +116,9 @@ single portable `.exe`.
 - **Smart selection** (`Ctrl+W` / `Ctrl+Shift+W`), line duplicate / delete / move, toggle comment.
 - **Postfix templates**: type `expr.if`, `.for`, `.not`, `.sout` … and press `Tab`.
 - **"N usages"** above declarations, **Structure** panel, breadcrumbs in the status bar.
-- **Autosave**, a **hex viewer** for binary files, and a plain mode for files over 16 MB.
+- **Autosave**, a **hex viewer** for binary files. Big files stay light: over 2 MB only the part
+  around the view is parsed (highlighting, without Structure, folding or "N usages"); over 16 MB
+  a file opens as plain text.
 - **Secrets Guard** flags API keys, private keys and tokens before they reach a commit.
 - Shortcuts work on **any keyboard layout** (Cyrillic included) — they follow the physical key.
 
