@@ -553,10 +553,12 @@ pub fn parse_cargo(output: &str) -> Vec<TestResult> {
         let t = line.trim_start();
         if let Some(rest) = t.strip_prefix("Running ") {
             let path = rest.split(" (").next().unwrap_or("").trim();
+            // `tests\api.rs` on Windows, `tests/api.rs` elsewhere.
             target = if path.starts_with("unittests ") {
                 String::new()
             } else {
-                Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+                let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                Path::new(name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
             };
             continue;
         }
@@ -623,13 +625,25 @@ pub fn parse_cargo(output: &str) -> Vec<TestResult> {
     out
 }
 
+/// `path` under `root` with `/` separators (Jest on Windows writes `\`, Vitest `/`), else all of it.
+fn relative_to(path: &str, root: &Path) -> String {
+    if let Ok(rel) = Path::new(path).strip_prefix(root) {
+        return rel.to_string_lossy().replace('\\', "/");
+    }
+    let (path, root) = (path.replace('\\', "/"), root.to_string_lossy().replace('\\', "/"));
+    match path.strip_prefix(root.trim_end_matches('/')).and_then(|rest| rest.strip_prefix('/')) {
+        Some(rest) => rest.to_string(),
+        None => path,
+    }
+}
+
 /// Jest's `--json` report (Vitest writes the same shape).
 pub fn parse_jest(json: &str, root: &Path) -> Vec<TestResult> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
     let mut out = Vec::new();
     for file in v["testResults"].as_array().into_iter().flatten() {
         let path = file["name"].as_str().unwrap_or("");
-        let rel = Path::new(path).strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| path.replace('\\', "/"));
+        let rel = relative_to(path, root);
         for a in file["assertionResults"].as_array().into_iter().flatten() {
             let ancestors: Vec<&str> = a["ancestorTitles"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).collect();
             let title = a["title"].as_str().unwrap_or("").to_string();

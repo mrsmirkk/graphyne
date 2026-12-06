@@ -337,8 +337,11 @@ pub fn init_fonts(available: &[String]) {
     let installed = INSTALLED_FONTS.get_or_init(|| installed);
     let has = |name: &str| installed.iter().any(|f| f.eq_ignore_ascii_case(name));
     let pick = |prefs: &[&'static str], fallback: &'static str| prefs.iter().copied().find(|p| has(p)).unwrap_or(fallback);
-    let code = pick(&["JetBrains Mono", "Cascadia Mono", "Cascadia Code", "Consolas", "Menlo", "DejaVu Sans Mono"], "monospace");
-    let ui = pick(&["Inter", "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Ubuntu", "Cantarell"], ".SystemUIFont");
+    let code = pick(&["JetBrains Mono", "Cascadia Mono", "Cascadia Code", "Consolas", "Menlo", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono"], "monospace");
+    let ui = pick(
+        &["Inter", "Inter Variable", "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Ubuntu", "Cantarell", "Noto Sans", "DejaVu Sans", "Liberation Sans"],
+        ".SystemUIFont",
+    );
     let _ = FALLBACK.set((code, ui));
     if let Ok(mut f) = FONTS.write() {
         *f = Fonts { ui, code, term: code };

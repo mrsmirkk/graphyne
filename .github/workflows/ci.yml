@@ -51,7 +51,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
+        id: build
         run: cargo build --locked --workspace --keep-going
 
       - name: Tests
         run: cargo test --locked --workspace --no-fail-fast
+
+      # The real window on a virtual screen with Mesa's software Vulkan; screenshots and logs
+      # are kept as the run's "linux-smoke" artifact.
+      - name: Smoke test on a virtual screen
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers imagemagick xdotool fonts-dejavu-core
+          xvfb-run -a -s "-screen 0 1600x1000x24" bash .github/scripts/linux-smoke.sh target/debug/graphyne smoke
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: linux-smoke
+          path: smoke/
+          retention-days: 7

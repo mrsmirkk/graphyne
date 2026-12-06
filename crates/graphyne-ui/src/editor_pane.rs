@@ -1053,7 +1053,11 @@ fn dunce_like(p: &Path) -> PathBuf {
 /// Where `p` is after `from` moved to `to` (`p` is `from` or inside it); `None` if unaffected.
 /// Letter case is ignored, as Windows does.
 fn moved_path(p: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
-    let key = |p: &Path| dunce_like(p).to_string_lossy().to_lowercase();
+    // Windows paths ignore letter case; elsewhere `a.py` and `A.py` are two files.
+    let key = |p: &Path| {
+        let s = dunce_like(p).to_string_lossy().into_owned();
+        if cfg!(windows) { s.to_lowercase() } else { s }
+    };
     let (pk, fk) = (key(p), key(from));
     let fk = fk.trim_end_matches(std::path::MAIN_SEPARATOR);
     if pk == fk {
@@ -1325,6 +1329,7 @@ mod tests {
         assert_eq!(short_name("longest_common_subsequence_without_extension", 20).chars().count(), 20);
     }
 
+    #[cfg(windows)]
     #[test]
     fn tabs_follow_renamed_paths() {
         let p = PathBuf::from;
@@ -1339,5 +1344,18 @@ mod tests {
         // A sibling whose name only starts the same is not inside the folder.
         assert_eq!(moved_path(&p(r"C:\proj\src2\a.py"), &src, &lib), None);
         assert_eq!(moved_path(&p(r"C:\proj\main.py"), &src, &lib), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn tabs_follow_renamed_paths() {
+        let p = PathBuf::from;
+        let (src, lib) = (p("/proj/src"), p("/proj/lib"));
+        assert_eq!(moved_path(&p("/proj/src/a.py"), &p("/proj/src/a.py"), &p("/proj/src/b.py")), Some(p("/proj/src/b.py")));
+        assert_eq!(moved_path(&p("/proj/src/app/User.py"), &src, &lib), Some(p("/proj/lib/app/User.py")));
+        // Letter case matters here: another folder.
+        assert_eq!(moved_path(&p("/Proj/SRC/a.py"), &src, &lib), None);
+        assert_eq!(moved_path(&p("/proj/src2/a.py"), &src, &lib), None);
+        assert_eq!(moved_path(&p("/proj/main.py"), &src, &lib), None);
     }
 }

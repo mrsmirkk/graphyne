@@ -153,7 +153,7 @@ pub fn plan_with_args(file: &Path, project_root: &Path, shell: ShellKind, args: 
         LanguageId::Scala => pty("scala-cli run .", dir, format!("scala-cli run .{dd}")),
         LanguageId::Swift => pty(&name, dir, format!("swift {f}{a}")),
         LanguageId::Shell => pty(&name, dir, format!("bash {f}{a}")),
-        LanguageId::PowerShell => pty(&name, dir, format!("& {f}{a}")),
+        LanguageId::PowerShell => pty(&name, dir, if shell == ShellKind::PowerShell { format!("& {f}{a}") } else { format!("pwsh -File {f}{a}") }),
         LanguageId::Html | LanguageId::Css => RunPlan::WebPreview { root: dir, entry: file.to_path_buf() },
         LanguageId::Sql => RunPlan::Sql { file: file.to_path_buf() },
         LanguageId::Plugin(ix) => match crate::language::plugin_language(ix).and_then(|l| l.run) {

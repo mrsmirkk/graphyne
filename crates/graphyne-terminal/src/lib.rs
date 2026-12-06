@@ -293,10 +293,18 @@ pub fn default_shell() -> (String, Vec<String>) {
     platform_shell()
 }
 
-/// The shell Run commands are written for (PowerShell on Windows), whatever shell the
-/// user picked for terminal tabs.
+/// The shell Run commands are written for (PowerShell on Windows, a POSIX shell elsewhere),
+/// whatever shell the user picked for terminal tabs. Not `$SHELL` on Unix: fish, a common
+/// choice, doesn't take POSIX syntax.
 pub fn run_shell() -> (String, Vec<String>) {
-    platform_shell()
+    #[cfg(windows)]
+    {
+        platform_shell()
+    }
+    #[cfg(not(windows))]
+    {
+        (if in_path("bash") { "bash" } else { "sh" }.into(), vec!["-l".into()])
+    }
 }
 
 fn platform_shell() -> (String, Vec<String>) {

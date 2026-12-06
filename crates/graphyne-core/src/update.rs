@@ -34,7 +34,11 @@ pub fn current_version() -> String {
 
 /// The package of this computer's build: `Graphyne-<version>-<suffix>`.
 fn package_suffix() -> Option<&'static str> {
-    if cfg!(all(windows, target_arch = "x86_64")) { Some("-windows-x64.zip") } else { None }
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some("-windows-x64.zip"),
+        ("linux", "x86_64") => Some("-linux-x64.tar.gz"),
+        _ => None,
+    }
 }
 
 pub fn exe_name() -> &'static str {
@@ -310,7 +314,8 @@ mod tests {
         let base = std::env::temp_dir().join(format!("graphyne-update-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (pkg, app) = (base.join("pkg"), base.join("app"));
-        for (dir, files) in [(&pkg, &[("graphyne.exe", "new exe"), ("README.md", "new readme"), ("plugins/zig/init.lua", "new zig")][..]), (&app, &[("graphyne.exe", "old exe"), ("README.md", "old readme"), ("plugins/mine/init.lua", "mine")][..])] {
+        let exe = exe_name();
+        for (dir, files) in [(&pkg, &[(exe, "new exe"), ("README.md", "new readme"), ("plugins/zig/init.lua", "new zig")][..]), (&app, &[(exe, "old exe"), ("README.md", "old readme"), ("plugins/mine/init.lua", "mine")][..])] {
             for (rel, text) in files {
                 let p = dir.join(rel);
                 std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -321,15 +326,15 @@ mod tests {
         // it can, so make the leftover by hand for clean_up.
         assert_eq!(install(&pkg, &app).unwrap(), 3);
         let read = |rel: &str| std::fs::read_to_string(app.join(rel)).unwrap();
-        assert_eq!(read("graphyne.exe"), "new exe");
+        assert_eq!(read(exe), "new exe");
         assert_eq!(read("README.md"), "new readme");
         assert_eq!(read("plugins/zig/init.lua"), "new zig");
         assert_eq!(read("plugins/mine/init.lua"), "mine");
         assert!(!app.join("README.md.old-update").exists());
-        std::fs::write(app.join("graphyne.exe.old-update"), "old exe").unwrap();
+        std::fs::write(app.join(format!("{exe}.old-update")), "old exe").unwrap();
         std::fs::write(app.join("plugins/zig/grammar.dll.old-update"), "old dll").unwrap();
         clean_up(&app);
-        assert!(!app.join("graphyne.exe.old-update").exists());
+        assert!(!app.join(format!("{exe}.old-update")).exists());
         assert!(!app.join("plugins/zig/grammar.dll.old-update").exists());
         assert_eq!(read("plugins/mine/init.lua"), "mine");
 
@@ -348,9 +353,9 @@ mod tests {
         assert_eq!(read("plugins/nord-theme/init.lua"), "nord-theme 1.1.0");
 
         // A package without graphyne.exe changes nothing.
-        std::fs::remove_file(pkg.join("graphyne.exe")).unwrap();
+        std::fs::remove_file(pkg.join(exe)).unwrap();
         assert!(install(&pkg, &app).is_err());
-        assert_eq!(read("graphyne.exe"), "new exe");
+        assert_eq!(read(exe), "new exe");
         assert_eq!(app_folder_in(&base), None);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -378,7 +383,7 @@ mod tests {
         std::fs::write(base.join(exe_name()), "x").unwrap();
         assert_eq!(app_folder_in(&base), Some(base.clone()));
         let _ = std::fs::remove_dir_all(&base);
-        assert!(is_dev_build(Path::new(r"D:\src\graphyne\target\release")));
-        assert!(!is_dev_build(Path::new(r"C:\Tools\Graphyne-0.1.0-alpha.18-windows-x64")));
+        assert!(is_dev_build(&Path::new("src").join("graphyne").join("target").join("release")));
+        assert!(!is_dev_build(&Path::new("Tools").join("Graphyne-0.1.0-alpha.18-windows-x64")));
     }
 }

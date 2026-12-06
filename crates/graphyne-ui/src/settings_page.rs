@@ -767,7 +767,16 @@ impl Render for SettingsPage {
                 "Applies to every terminal tab.",
                 stepper("settings-term-size", size_label(s.terminal_font_size), true, |s, d| s.terminal_font_size += d * 0.5),
             ))
-            .child(choice_row(false, "Shell", "Used for new terminal tabs. Automatic: PowerShell 7 if installed, else Windows PowerShell.", shell_chips));
+            .child(choice_row(
+                false,
+                "Shell",
+                if cfg!(windows) {
+                    "Used for new terminal tabs. Automatic: PowerShell 7 if installed, else Windows PowerShell."
+                } else {
+                    "Used for new terminal tabs. Automatic: your login shell ($SHELL)."
+                },
+                shell_chips,
+            ));
 
         // Run & Debug
         let run_debug = card()

@@ -74,10 +74,40 @@ fn code_page(bytes: &[u8], page: u32) -> String {
     }
 }
 
+/// Decode with Windows-1251 (Cyrillic) or, for any other page, Windows-1252 (Western): the
+/// encodings Excel writes CSV files in on Russian and Western Windows.
 #[cfg(not(windows))]
-fn code_page(bytes: &[u8], _page: u32) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+fn code_page(bytes: &[u8], page: u32) -> String {
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x00..=0x7F => b as char,
+            _ if page == 1251 => CP1251_HIGH[(b - 0x80) as usize],
+            0x80..=0x9F => CP1252_80[(b - 0x80) as usize],
+            _ => b as char,
+        })
+        .collect()
 }
+
+/// Windows-1251, bytes 0x80..=0xFF (0x98 is unassigned).
+#[cfg(not(windows))]
+const CP1251_HIGH: [char; 128] = [
+    'Ђ', 'Ѓ', '‚', 'ѓ', '„', '…', '†', '‡', '€', '‰', 'Љ', '‹', 'Њ', 'Ќ', 'Ћ', 'Џ', //
+    'ђ', '‘', '’', '“', '”', '•', '–', '—', '\u{FFFD}', '™', 'љ', '›', 'њ', 'ќ', 'ћ', 'џ', //
+    '\u{A0}', 'Ў', 'ў', 'Ј', '¤', 'Ґ', '¦', '§', 'Ё', '©', 'Є', '«', '¬', '\u{AD}', '®', 'Ї', //
+    '°', '±', 'І', 'і', 'ґ', 'µ', '¶', '·', 'ё', '№', 'є', '»', 'ј', 'Ѕ', 'ѕ', 'ї', //
+    'А', 'Б', 'В', 'Г', 'Д', 'Е', 'Ж', 'З', 'И', 'Й', 'К', 'Л', 'М', 'Н', 'О', 'П', //
+    'Р', 'С', 'Т', 'У', 'Ф', 'Х', 'Ц', 'Ч', 'Ш', 'Щ', 'Ъ', 'Ы', 'Ь', 'Э', 'Ю', 'Я', //
+    'а', 'б', 'в', 'г', 'д', 'е', 'ж', 'з', 'и', 'й', 'к', 'л', 'м', 'н', 'о', 'п', //
+    'р', 'с', 'т', 'у', 'ф', 'х', 'ц', 'ч', 'ш', 'щ', 'ъ', 'ы', 'ь', 'э', 'ю', 'я',
+];
+
+/// Windows-1252, bytes 0x80..=0x9F (the rest is Latin-1; unassigned bytes keep their C1 code).
+#[cfg(not(windows))]
+const CP1252_80: [char; 32] = [
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž', '\u{8F}', //
+    '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}', 'ž', 'Ÿ',
+];
 
 /// The separator used by the first line: the most frequent of `,` `;` and tab outside quotes.
 fn guess_delimiter(text: &str) -> char {
