@@ -118,7 +118,22 @@ pub(crate) trait Driver: Send {
             None => self.quote_ident(table),
         }
     }
+
+    /// After a request failed: is the connection itself gone (the server or the way to it
+    /// closed it)? The session then opens it again before the next request.
+    fn lost(&mut self) -> bool {
+        false
+    }
+
+    /// After a pause: does the connection still answer? (Servers and firewalls close idle
+    /// connections.)
+    fn alive(&mut self) -> bool {
+        true
+    }
 }
 
 /// The stop button of a connection: interrupts whatever statement runs on it.
 pub(crate) type Interrupter = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// Added to a failed "verify" connection: the usual cause is a self-signed certificate.
+pub(crate) const VERIFY_HINT: &str = "\"Verify\" accepts only a certificate that Windows trusts, issued for this host name. \"Require\" encrypts without checking it.";

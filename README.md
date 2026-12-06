@@ -373,6 +373,9 @@ single portable `.exe`.
   OpenSSH client, so `~/.ssh/config`, your keys and ssh-agent work as in a terminal. New host keys
   are remembered in `~/.ssh/known_hosts`; a changed one stops the connection. The tunnel closes
   with the connection.
+- **Lost connections come back**: when the network drops, the computer sleeps or the server
+  closes an idle connection, the next query connects again (with a new SSH tunnel) instead of
+  failing until a refresh.
 - **SQL console** per connection: Run (the ▷ in the title bar) or `Ctrl+Enter` runs the statement
   under the cursor or the selection (scripts too), **Stop** cancels a long query, errors show with the failing statement.
   The console text is kept between sessions.

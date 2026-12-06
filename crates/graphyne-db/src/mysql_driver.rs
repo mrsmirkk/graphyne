@@ -21,6 +21,9 @@ fn my_err(e: mysql::Error) -> String {
         mysql::Error::MySqlError(e) => format!("ERROR {} ({}): {}", e.code, e.state, e.message),
         mysql::Error::DriverError(e) => e.to_string(),
         mysql::Error::IoError(e) => e.to_string(),
+        // "IO error: `An existing connection was forcibly closed …`", without the variant's name.
+        mysql::Error::CodecError(e) => e.to_string(),
+        mysql::Error::TlsError(e) => format!("TLS: {e}"),
         other => other.to_string(),
     }
 }
@@ -74,7 +77,10 @@ pub(crate) fn open(cfg: &ServerConfig, password: Option<String>) -> Result<(My, 
     };
     let mut result = Err(String::new());
     for host in hosts(cfg) {
-        result = connect(&host).map_err(my_err);
+        result = connect(&host).map_err(|e| match e {
+            mysql::Error::TlsError(_) if verify => format!("{}\n{}", my_err(e), crate::VERIFY_HINT),
+            e => my_err(e),
+        });
         if result.is_ok() {
             break;
         }
@@ -204,5 +210,13 @@ impl Driver for My {
             Some((number, rest)) if rest.starts_with("MariaDB") => format!("MariaDB {number}"),
             _ => format!("MySQL {v}"),
         })
+    }
+
+    fn lost(&mut self) -> bool {
+        self.conn.ping().is_err()
+    }
+
+    fn alive(&mut self) -> bool {
+        self.conn.ping().is_ok()
     }
 }

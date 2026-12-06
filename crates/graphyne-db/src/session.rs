@@ -1,16 +1,31 @@
 //! An open connection on a thread of its own. Requests are queued there and answered on
-//! channels (await them with `recv_async`), so the UI never waits on the database.
+//! channels (await them with `recv_async`), so the UI never waits on the database. A
+//! connection that was lost is opened again, with its SSH tunnel, before the next request.
 
 use crate::config::{DbConfig, DbKind};
-use crate::{Driver, QueryOutcome, ResultSet, RowCount, Schema, StatementResult, split};
-use std::sync::Arc;
-use std::time::Instant;
+use crate::{Driver, Interrupter, QueryOutcome, ResultSet, RowCount, Schema, StatementResult, split};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 type Job = Box<dyn FnOnce(&mut dyn Driver) + Send>;
 
+/// After a pause this long, a request first checks that the connection still answers.
+const PAUSE: Duration = Duration::from_secs(30);
+
+/// Added to the error of a request that found the connection gone.
+const RECONNECTS: &str = "The connection to the server was lost; the next run connects again.";
+
 pub struct DbSession {
     jobs: flume::Sender<Job>,
-    interrupt: Arc<dyn Fn() + Send + Sync>,
+    /// The stop button of the connection open now (a new one after connecting again).
+    interrupt: Arc<Mutex<Interrupter>>,
+}
+
+/// An open connection, and the SSH tunnel it goes through.
+struct Opened {
+    driver: Box<dyn Driver>,
+    interrupt: Interrupter,
+    tunnel: Option<crate::ssh::Tunnel>,
 }
 
 impl DbSession {
@@ -32,48 +47,22 @@ impl DbSession {
     /// Connect with this `password` and SSH password / passphrase (the connection form's Test,
     /// before anything is saved).
     pub fn open_with(config: &DbConfig, password: Option<String>, ssh_secret: Option<String>) -> Result<DbSession, String> {
+        let kind = config.kind.clone();
+        Self::spawn(&config.name, PAUSE, move || connect(&kind, password.clone(), ssh_secret.as_deref()))
+    }
+
+    /// The session's thread around `connect`. Blocks until the first connection is open or
+    /// has failed; the thread ends when the session is dropped.
+    fn spawn(name: &str, pause: Duration, connect: impl FnMut() -> Result<Opened, String> + Send + 'static) -> Result<DbSession, String> {
         let (jobs, queue) = flume::unbounded::<Job>();
         let (ready_tx, ready) = flume::bounded(1);
-        let kind = config.kind.clone();
+        let interrupt: Arc<Mutex<Interrupter>> = Arc::new(Mutex::new(Arc::new(|| {})));
+        let stop = interrupt.clone();
         std::thread::Builder::new()
-            .name(format!("db: {}", config.name))
-            .spawn(move || {
-                // Through SSH: the driver connects to the tunnel's local end, which lives as long
-                // as this thread (the session).
-                let mut _tunnel = None;
-                let through = |server: &crate::ServerConfig, tunnel: &mut Option<crate::ssh::Tunnel>| -> Result<crate::ServerConfig, String> {
-                    let Some(ssh) = &server.ssh else { return Ok(server.clone()) };
-                    let t = crate::ssh::open(ssh, &server.host, server.port, ssh_secret.as_deref())?;
-                    let local = crate::ServerConfig { ssh: None, via: Some(std::net::SocketAddr::from(([127, 0, 0, 1], t.port))), ..server.clone() };
-                    *tunnel = Some(t);
-                    Ok(local)
-                };
-                // The driver only sees the tunnel close; ssh knows why.
-                let why = |tunnel: &Option<crate::ssh::Tunnel>, e: String| match tunnel {
-                    Some(t) => t.explain(e),
-                    None => e,
-                };
-                let opened = match &kind {
-                    DbKind::Sqlite { path } => crate::sqlite::open(path).map(|(d, i)| (Box::new(d) as Box<dyn Driver>, i)),
-                    DbKind::Postgres(server) => through(server, &mut _tunnel)
-                        .and_then(|s| crate::pg::open(&s, password).map_err(|e| why(&_tunnel, e)))
-                        .map(|(d, i)| (Box::new(d) as Box<dyn Driver>, i)),
-                    DbKind::Mysql(server) => through(server, &mut _tunnel)
-                        .and_then(|s| crate::mysql_driver::open(&s, password).map_err(|e| why(&_tunnel, e)))
-                        .map(|(d, i)| (Box::new(d) as Box<dyn Driver>, i)),
-                };
-                match opened {
-                    Err(e) => drop(ready_tx.send(Err(e))),
-                    Ok((mut driver, interrupt)) => {
-                        let _ = ready_tx.send(Ok(interrupt));
-                        while let Ok(job) = queue.recv() {
-                            job(driver.as_mut());
-                        }
-                    }
-                }
-            })
+            .name(format!("db: {name}"))
+            .spawn(move || serve(queue, connect, pause, stop, ready_tx))
             .map_err(|e| e.to_string())?;
-        let interrupt = ready.recv().map_err(|_| "the connection thread stopped".to_string())??;
+        ready.recv().map_err(|_| "the connection thread stopped".to_string())??;
         Ok(DbSession { jobs, interrupt })
     }
 
@@ -155,7 +144,150 @@ impl DbSession {
 
     /// Stop the statement that is running now; it ends with an "interrupted" error.
     pub fn interrupt(&self) {
-        (self.interrupt)()
+        let stop = self.interrupt.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        stop()
+    }
+}
+
+/// Open `kind`'s connection, through a new SSH tunnel when it has one.
+fn connect(kind: &DbKind, password: Option<String>, ssh_secret: Option<&str>) -> Result<Opened, String> {
+    let server = match kind {
+        DbKind::Sqlite { path } => {
+            let (driver, interrupt) = crate::sqlite::open(path)?;
+            return Ok(Opened { driver: Box::new(driver), interrupt, tunnel: None });
+        }
+        DbKind::Postgres(server) | DbKind::Mysql(server) => server,
+    };
+    // Through SSH: the driver connects to the tunnel's local end.
+    let tunnel = match &server.ssh {
+        Some(ssh) => Some(crate::ssh::open(ssh, &server.host, server.port, ssh_secret)?),
+        None => None,
+    };
+    let local = match &tunnel {
+        Some(t) => crate::ServerConfig { ssh: None, via: Some(std::net::SocketAddr::from(([127, 0, 0, 1], t.port))), ..server.clone() },
+        None => server.clone(),
+    };
+    // The driver only sees the tunnel close; ssh knows why.
+    let why = |e: String| match &tunnel {
+        Some(t) => t.explain(e),
+        None => e,
+    };
+    let (driver, interrupt): (Box<dyn Driver>, Interrupter) = match kind {
+        DbKind::Mysql(_) => crate::mysql_driver::open(&local, password).map(|(d, i)| (Box::new(d) as Box<dyn Driver>, i)).map_err(why)?,
+        _ => crate::pg::open(&local, password).map(|(d, i)| (Box::new(d) as Box<dyn Driver>, i)).map_err(why)?,
+    };
+    Ok(Opened { driver, interrupt, tunnel })
+}
+
+/// Run the requests one by one. Before one, the connection is opened again when the last
+/// request found it gone, when its SSH tunnel has ended (the network dropped, the computer
+/// slept) or when it doesn't answer after a pause (the server closed it while idle).
+fn serve(
+    queue: flume::Receiver<Job>,
+    mut connect: impl FnMut() -> Result<Opened, String>,
+    pause: Duration,
+    stop: Arc<Mutex<Interrupter>>,
+    ready: flume::Sender<Result<(), String>>,
+) {
+    let set_stop = |o: &Opened| *stop.lock().unwrap_or_else(|e| e.into_inner()) = o.interrupt.clone();
+    let mut current = match connect() {
+        Ok(o) => {
+            set_stop(&o);
+            let _ = ready.send(Ok(()));
+            Ok(o)
+        }
+        Err(e) => {
+            let _ = ready.send(Err(e));
+            return;
+        }
+    };
+    let mut lost = false;
+    let mut used = Instant::now();
+    while let Ok(job) = queue.recv() {
+        let stale = match &mut current {
+            Ok(o) => lost || o.tunnel.as_mut().is_some_and(|t| t.ended()) || (used.elapsed() >= pause && !o.driver.alive()),
+            Err(_) => true,
+        };
+        if stale {
+            // The old connection and its ssh go first.
+            drop(std::mem::replace(&mut current, Err(String::new())));
+            current = connect();
+            if let Ok(o) = &current {
+                set_stop(o);
+            }
+        }
+        match &mut current {
+            Ok(o) => {
+                let mut watched = Watch { driver: o.driver.as_mut(), lost: false };
+                job(&mut watched);
+                lost = watched.lost;
+            }
+            Err(e) => job(&mut Gone(format!("Could not connect again: {e}"))),
+        }
+        used = Instant::now();
+    }
+}
+
+/// The connection's driver, noticing when a request finds the connection gone (and saying
+/// so in its error).
+struct Watch<'a> {
+    driver: &'a mut dyn Driver,
+    lost: bool,
+}
+
+impl Watch<'_> {
+    fn check<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
+        result.map_err(|e| {
+            self.lost = self.lost || self.driver.lost();
+            if self.lost { format!("{e}\n{RECONNECTS}") } else { e }
+        })
+    }
+}
+
+impl Driver for Watch<'_> {
+    fn schema(&mut self) -> Result<Schema, String> {
+        let r = self.driver.schema();
+        self.check(r)
+    }
+    fn run(&mut self, sql: &str, limit: usize) -> Result<StatementResult, String> {
+        let r = self.driver.run(sql, limit);
+        self.check(r)
+    }
+    fn count_rows(&mut self, schema: Option<&str>, table: &str) -> Result<RowCount, String> {
+        let r = self.driver.count_rows(schema, table);
+        self.check(r)
+    }
+    fn quote_ident(&self, name: &str) -> String {
+        self.driver.quote_ident(name)
+    }
+    fn quote_table(&self, schema: Option<&str>, table: &str) -> String {
+        self.driver.quote_table(schema, table)
+    }
+    fn version(&mut self) -> Result<String, String> {
+        let r = self.driver.version();
+        self.check(r)
+    }
+}
+
+/// No connection (opening it again failed): every request says why, and the next one tries
+/// again.
+struct Gone(String);
+
+impl Driver for Gone {
+    fn schema(&mut self) -> Result<Schema, String> {
+        Err(self.0.clone())
+    }
+    fn run(&mut self, _: &str, _: usize) -> Result<StatementResult, String> {
+        Err(self.0.clone())
+    }
+    fn count_rows(&mut self, _: Option<&str>, _: &str) -> Result<RowCount, String> {
+        Err(self.0.clone())
+    }
+    fn quote_ident(&self, name: &str) -> String {
+        name.to_string()
+    }
+    fn version(&mut self) -> Result<String, String> {
+        Err(self.0.clone())
     }
 }
 
@@ -194,7 +326,105 @@ mod tests {
             assert!(version.starts_with("PostgreSQL ") || version.starts_with("MariaDB ") || version.starts_with("MySQL "), "{version}");
             let outcomes = db.run_script("SELECT 41 + 1".into(), 10).recv().unwrap();
             assert_eq!(rows(&outcomes[0]).rows[0][0].to_text(), "42");
+            comes_back(&db, mysql);
         }
+    }
+
+    /// The server ends the session's connection: a request after that may report it, and
+    /// the one after runs on a new connection.
+    fn comes_back(db: &DbSession, mysql: bool) {
+        let kill = if mysql {
+            let id = db.run_script("SELECT CONNECTION_ID()".into(), 1).recv().unwrap();
+            format!("KILL {}", rows(&id[0]).rows[0][0].to_text())
+        } else {
+            "SELECT pg_terminate_backend(pg_backend_pid())".to_string()
+        };
+        let _ = db.run_script(kill, 1).recv().unwrap();
+        let first = db.run_script("SELECT 41 + 1".into(), 10).recv().unwrap();
+        if let Err(e) = &first[0].result {
+            assert!(e.ends_with(RECONNECTS), "{e}");
+        }
+        let again = db.run_script("SELECT 41 + 1".into(), 10).recv().unwrap();
+        assert_eq!(rows(&again[0]).rows[0][0].to_text(), "42");
+    }
+
+    /// A driver answering "Fake N"; `drop` (or its flag) ends its connection.
+    struct Fake {
+        n: usize,
+        gone: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Driver for Fake {
+        fn schema(&mut self) -> Result<Schema, String> {
+            Ok(Schema::default())
+        }
+        fn run(&mut self, sql: &str, _: usize) -> Result<StatementResult, String> {
+            if sql == "drop" {
+                self.gone.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if self.lost() { Err("connection reset".into()) } else { Ok(StatementResult::Done { affected: 0 }) }
+        }
+        fn count_rows(&mut self, _: Option<&str>, _: &str) -> Result<RowCount, String> {
+            Err("no count".into())
+        }
+        fn quote_ident(&self, name: &str) -> String {
+            name.into()
+        }
+        fn version(&mut self) -> Result<String, String> {
+            if self.lost() { Err("connection reset".into()) } else { Ok(format!("Fake {}", self.n)) }
+        }
+        fn lost(&mut self) -> bool {
+            self.gone.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn alive(&mut self) -> bool {
+            !self.lost()
+        }
+    }
+
+    /// Sessions over Fake drivers: the flags of the connections opened so far, and a switch
+    /// that makes connecting fail.
+    fn fake_session(pause: Duration) -> (DbSession, Arc<Mutex<Vec<Arc<std::sync::atomic::AtomicBool>>>>, Arc<std::sync::atomic::AtomicBool>) {
+        let flags: Arc<Mutex<Vec<Arc<std::sync::atomic::AtomicBool>>>> = Arc::default();
+        let refuse = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (f, r) = (flags.clone(), refuse.clone());
+        let connect = move || {
+            if r.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("server down".to_string());
+            }
+            let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mut list = f.lock().unwrap();
+            list.push(gone.clone());
+            Ok(Opened { driver: Box::new(Fake { n: list.len(), gone }), interrupt: Arc::new(|| {}), tunnel: None })
+        };
+        (DbSession::spawn("fake", pause, connect).unwrap(), flags, refuse)
+    }
+
+    #[test]
+    fn a_lost_connection_is_opened_again() {
+        let (db, _, refuse) = fake_session(Duration::from_secs(3600));
+        assert_eq!(db.version().recv().unwrap().unwrap(), "Fake 1");
+        // The request that finds the connection gone says so; the next one has a new connection.
+        let out = db.run_script("drop".into(), 10).recv().unwrap();
+        assert_eq!(out[0].result.as_ref().unwrap_err(), &format!("connection reset\n{RECONNECTS}"));
+        assert_eq!(db.version().recv().unwrap().unwrap(), "Fake 2");
+        // While the server can't be reached, requests say why; once it can, they work again.
+        db.run_script("drop".into(), 10).recv().unwrap();
+        refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(db.version().recv().unwrap().unwrap_err(), "Could not connect again: server down");
+        assert_eq!(db.run_script("SELECT 1".into(), 10).recv().unwrap()[0].result.as_ref().unwrap_err(), "Could not connect again: server down");
+        refuse.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(db.version().recv().unwrap().unwrap(), "Fake 3");
+    }
+
+    #[test]
+    fn an_idle_connection_is_checked_first() {
+        // Closed by the server while idle: after the pause, the request quietly gets a new one.
+        let (db, flags, _) = fake_session(Duration::ZERO);
+        assert_eq!(db.version().recv().unwrap().unwrap(), "Fake 1");
+        flags.lock().unwrap()[0].store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(db.version().recv().unwrap().unwrap(), "Fake 2");
+        // A live one is kept.
+        assert_eq!(db.version().recv().unwrap().unwrap(), "Fake 2");
     }
 
     fn rows(outcome: &QueryOutcome) -> &ResultSet {

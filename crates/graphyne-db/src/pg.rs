@@ -74,7 +74,10 @@ pub(crate) fn open(cfg: &ServerConfig, password: Option<String>) -> Result<(Pg, 
     let verify = cfg.ssl == SslMode::VerifyFull;
     let tls = native_tls::TlsConnector::builder().danger_accept_invalid_certs(!verify).danger_accept_invalid_hostnames(!verify).build().map_err(|e| e.to_string())?;
     let tls = postgres_native_tls::MakeTlsConnector::new(tls);
-    let client = config.connect(tls.clone()).map_err(pg_err)?;
+    let client = config.connect(tls.clone()).map_err(|e| {
+        let message = pg_err(e);
+        if verify && message.contains("TLS") { format!("{message}\n{}", crate::VERIFY_HINT) } else { message }
+    })?;
     let token = client.cancel_token();
     Ok((Pg { client }, Arc::new(move || drop(token.cancel_query(tls.clone())))))
 }
@@ -406,6 +409,14 @@ impl Driver for Pg {
     fn version(&mut self) -> Result<String, String> {
         let v: String = self.client.query_one("SHOW server_version", &[]).map_err(pg_err)?.get(0);
         Ok(format!("PostgreSQL {}", v.split_whitespace().next().unwrap_or(&v)))
+    }
+
+    fn lost(&mut self) -> bool {
+        self.client.is_closed()
+    }
+
+    fn alive(&mut self) -> bool {
+        self.client.is_valid(Duration::from_secs(5)).is_ok()
     }
 }
 

@@ -53,6 +53,12 @@ impl Tunnel {
         let lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
         forward_failure(&self.target, error, &lines)
     }
+
+    /// ssh has stopped (the network dropped, the computer slept, the SSH host restarted):
+    /// the tunnel leads nowhere now.
+    pub fn ended(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
+    }
 }
 
 /// `error` from the database driver, with what ssh said about the forward to `target`.
