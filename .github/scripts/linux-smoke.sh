@@ -27,7 +27,9 @@ EOF
 printf '# Demo\n\nA project for the Linux smoke test.\n' > "$demo/README.md"
 git -C "$demo" init -q && git -C "$demo" add . && git -C "$demo" -c user.name=ci -c user.email=ci@example.invalid commit -qm init
 
-shot() { import -window root "$out/$1.png" && echo "shot $1"; }
+# A bare X server sends no visibility events until something happens, so GPUI hasn't drawn yet:
+# moving the pointer is that something (a desktop's window manager does it on its own).
+shot() { xdotool mousemove 5 5 mousemove 800 500; sleep 2; import -window root "$out/$1.png" && echo "shot $1"; }
 alive() { kill -0 "$1" 2>/dev/null || { echo "graphyne exited early (see $2.log)"; return 1; }; }
 
 "$bin" > "$out/welcome.log" 2>&1 &

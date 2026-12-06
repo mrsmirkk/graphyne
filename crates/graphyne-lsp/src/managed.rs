@@ -17,8 +17,20 @@ const RUBY_LSP_VERSION: &str = "0.26.11";
 const LSP_PROTOCOL_GEM_VERSION: &str = "3.17.0.6";
 const JDTLS_URL: &str = "https://download.eclipse.org/jdtls/milestones/1.63.0/jdt-language-server-1.63.0-202610191322.tar.gz";
 const JDTLS_SHA256: &str = "b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4";
-const KOTLIN_URL: &str = "https://download.jetbrains.com/language-server/kotlin-server/271.2085.0/kotlin-server-271.2085.0.win.zip";
-const KOTLIN_SHA256: &str = "da210a7d84a06f855b8b7b04c5bd54936d270e79f3ea13a9c6ddc2f1046b2a98";
+/// JetBrains' Kotlin server for this computer and its SHA-256 (from the `.sha256` file next to it).
+fn kotlin_package() -> Option<(&'static str, &'static str)> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some((
+            "https://download.jetbrains.com/language-server/kotlin-server/271.2085.0/kotlin-server-271.2085.0.win.zip",
+            "da210a7d84a06f855b8b7b04c5bd54936d270e79f3ea13a9c6ddc2f1046b2a98",
+        )),
+        ("linux", "x86_64") => Some((
+            "https://download.jetbrains.com/language-server/kotlin-server/271.2085.0/kotlin-server-271.2085.0.tar.gz",
+            "e398e799027f41749ea33faa57470307d13d40f910961858c7e30adbd778ae08",
+        )),
+        _ => None,
+    }
+}
 const COURSIER_URL: &str = "https://github.com/coursier/coursier/releases/download/v2.1.26/coursier";
 const COURSIER_SHA256: &str = "eb0c35379e76f44404f777ab0a2335ca5326f6b7721b8cdfa873e87bd9f4ac0c";
 const METALS: &str = "org.scalameta:metals_2.13:1.6.9";
@@ -32,8 +44,8 @@ enum Need {
     Ruby,
     DotnetSdk,
     Java(u32),
-    /// Windows x64 only (the server ships per platform; Graphyne pins the Windows build).
-    WindowsX64,
+    /// Windows or Linux x64 (the server ships per platform; Graphyne pins those builds).
+    KotlinPackage,
 }
 
 struct Recipe {
@@ -48,7 +60,7 @@ static RECIPES: &[Recipe] = &[
     Recipe { server: "ruby-lsp", title: "Ruby LSP", size: "about 5 MB", need: Need::Ruby },
     Recipe { server: "csharp-ls", title: "csharp-ls", size: "about 100 MB", need: Need::DotnetSdk },
     Recipe { server: "jdtls", title: "Eclipse JDT Language Server", size: "a 50 MB download", need: Need::Java(21) },
-    Recipe { server: "kotlin-lsp", title: "JetBrains Kotlin LSP", size: "a 370 MB download, 1.2 GB unpacked", need: Need::WindowsX64 },
+    Recipe { server: "kotlin-lsp", title: "JetBrains Kotlin LSP", size: "a 370 MB download, 1.2 GB unpacked", need: Need::KotlinPackage },
     Recipe { server: "metals", title: "Metals", size: "about 180 MB", need: Need::Java(17) },
 ];
 
@@ -94,7 +106,9 @@ fn blocked(need: Need) -> Option<String> {
             Some(v) => Some(format!("it needs Java {min} or newer (this computer has Java {v}); get one from adoptium.net")),
             None => Some(format!("it needs Java {min} or newer (adoptium.net)")),
         },
-        Need::WindowsX64 => (!(cfg!(windows) && cfg!(target_arch = "x86_64"))).then(|| "Graphyne installs it on Windows only; elsewhere install it from github.com/Kotlin/kotlin-lsp".to_string()),
+        Need::KotlinPackage => {
+            kotlin_package().is_none().then(|| "Graphyne installs it on Windows and Linux x64; elsewhere install it from github.com/Kotlin/kotlin-lsp".to_string())
+        }
     }
 }
 
@@ -291,7 +305,13 @@ fn install_archive(dir: &Path, url: &str, sha256: &str, what: &str, progress: &d
     progress(&format!("Downloading {what}…"));
     let staging = fetch_unpacked(url, sha256, dir).map_err(|e| format!("Could not download {url}: {e}. Check the connection"))?;
     progress(&format!("Unpacking {what}…"));
-    for entry in std::fs::read_dir(&staging).map_err(|e| e.to_string())?.flatten() {
+    // A package with everything in one top folder (common for .tar.gz) is taken from inside it.
+    let entries: Vec<_> = std::fs::read_dir(&staging).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+    let top = match entries.as_slice() {
+        [one] if one.is_dir() && !one.ends_with("bin") => one.clone(),
+        _ => staging.clone(),
+    };
+    for entry in std::fs::read_dir(&top).map_err(|e| e.to_string())?.flatten() {
         let to = dir.join(entry.file_name());
         std::fs::rename(entry.path(), &to).map_err(|e| format!("{}: {e}", to.display()))?;
     }
@@ -300,7 +320,8 @@ fn install_archive(dir: &Path, url: &str, sha256: &str, what: &str, progress: &d
 }
 
 fn install_kotlin(dir: &Path, progress: &dyn Fn(&str)) -> Result<String, String> {
-    let version = install_archive(dir, KOTLIN_URL, KOTLIN_SHA256, "the Kotlin language server (370 MB)", progress)?;
+    let (url, sha256) = kotlin_package().ok_or("Graphyne installs the Kotlin server on Windows and Linux x64 only")?;
+    let version = install_archive(dir, url, sha256, "the Kotlin language server (370 MB)", progress)?;
     // Its settings, caches and logs stay in Graphyne's folder, not in the user's profile.
     let data = root_dir().ok_or("no folder for Graphyne's state")?.join("kotlin-lsp-data");
     let fwd = |p: PathBuf| p.to_string_lossy().replace('\\', "/");

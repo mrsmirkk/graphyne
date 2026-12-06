@@ -65,6 +65,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers imagemagick xdotool fonts-dejavu-core
           xvfb-run -a -s "-screen 0 1600x1000x24" bash .github/scripts/linux-smoke.sh target/debug/graphyne smoke
 
+      # GNOME on Wayland (headless) leaves the window frame to Graphyne. Allowed to fail: it
+      # depends on GNOME Shell starting without a GPU.
+      - name: Smoke test under GNOME (Wayland)
+        if: always() && steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y --no-install-recommends gnome-shell dbus-daemon libglib2.0-bin
+          dbus-run-session -- bash .github/scripts/linux-gnome-smoke.sh target/debug/graphyne smoke
+
       - uses: actions/upload-artifact@v4
         if: always() && steps.build.outcome == 'success'
         with:

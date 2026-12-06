@@ -205,6 +205,8 @@ pub fn run_program(lang: LanguageId, file: &std::path::Path, root: &std::path::P
 fn describe(program: &'static str) -> Option<(&'static str, &'static str)> {
     Some(match program {
         "cargo" | "rustc" => ("Rust (rustc and cargo)", "Install it with rustup: https://rustup.rs (on Windows: winget install Rustlang.Rustup)."),
+        "gcc" if !cfg!(windows) => ("a C compiler (gcc)", "Install it with your package manager (sudo apt install gcc, sudo dnf install gcc)."),
+        "g++" if !cfg!(windows) => ("a C++ compiler (g++)", "Install it with your package manager (sudo apt install g++, sudo dnf install gcc-c++)."),
         "gcc" => ("a C compiler (gcc)", "Install MinGW-w64 (winget install BrechtSanders.WinLibs.POSIX.UCRT, or MSYS2 from msys2.org) and add its bin folder to PATH."),
         "g++" => ("a C++ compiler (g++)", "Install MinGW-w64 (winget install BrechtSanders.WinLibs.POSIX.UCRT, or MSYS2 from msys2.org) and add its bin folder to PATH."),
         "python" => ("Python 3", "Install it from the Python menu in the status bar (Install Python), or from python.org."),
