@@ -46,7 +46,7 @@ fn find_root(dir: &Path) -> Result<PathBuf, String> {
         return Ok(dir.to_path_buf());
     }
     let mut found = Vec::new();
-    let mut look = |d: &Path, found: &mut Vec<PathBuf>| {
+    let look = |d: &Path, found: &mut Vec<PathBuf>| {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_dir() && p.join("init.lua").is_file() {

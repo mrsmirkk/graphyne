@@ -285,6 +285,7 @@ impl PluginsPage {
                         }
                         let what = if pkg.replaces.is_some() { "Updated" } else { "Installed" };
                         let version = pkg.version.as_deref().map(|v| format!(" {v}")).unwrap_or_default();
+                        log::info!("{what} {}{version} in {}", pkg.name, installed.dest.display());
                         let restart = if installed.restart_needed { " Its new grammar library is loaded after a restart: the old one is in use." } else { "" };
                         this.restart_needed = installed.restart_needed;
                         this.status = Some((format!("{what} {}{version}.{restart}", pkg.name).into(), false));
