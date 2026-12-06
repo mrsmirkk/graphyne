@@ -86,18 +86,10 @@ pub fn inspect(path: &Path, plugins_dir: &Path) -> Result<Package, String> {
         let staging = std::env::temp_dir().join(format!("graphyne-plugin-{}-{}", std::process::id(), STAGING.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-        // The system's tar (bsdtar) unpacks zips and refuses entries outside the folder.
-        let out = std::process::Command::new(graphyne_core::download::system_tool("tar"))
-            .arg("-xf")
-            .arg(path)
-            .arg("-C")
-            .arg(&staging)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("tar: {e}"))?;
-        if !out.status.success() {
+        // Both ways of unpacking refuse entries outside the folder.
+        if let Err(e) = graphyne_core::download::unpack(path, &staging) {
             let _ = std::fs::remove_dir_all(&staging);
-            return Err(format!("could not unpack it: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!("could not unpack it: {e}"));
         }
         match find_root(&staging) {
             Ok(root) => (root, Some(staging)),

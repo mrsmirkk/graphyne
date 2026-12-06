@@ -40,6 +40,7 @@ mod theme;
 mod updater;
 mod welcome;
 mod window_fit;
+mod window_frame;
 mod workspace;
 
 use gpui::{App, AppContext, Application, Bounds, PathPromptOptions, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, px, size};

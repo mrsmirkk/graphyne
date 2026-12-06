@@ -931,16 +931,16 @@ pub struct DetachedTerminal {
 
 impl Render for DetachedTerminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let maximized = window.is_maximized();
-        div()
+        let root = div()
             .size_full()
             .flex()
             .flex_col()
             .bg(color(c::CANVAS))
             .font_family(theme::fonts().ui)
             .text_color(color(c::TEXT))
-            .child(crate::workspace::caption_bar(self.title.clone(), maximized, cx))
-            .child(div().flex_1().min_h(px(0.)).px(theme::gap()).pb(theme::gap()).child(self.panel.clone()))
+            .child(crate::workspace::caption_bar(self.title.clone(), window, cx))
+            .child(div().flex_1().min_h(px(0.)).px(theme::gap()).pb(theme::gap()).child(self.panel.clone()));
+        crate::window_frame::frame(root, window)
     }
 }
 

@@ -20,7 +20,6 @@ serde.workspace = true
 trash.workspace = true
 sha2.workspace = true
 flate2.workspace = true
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Environment", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading"] }
 # pyproject.toml (the version already in Cargo.lock; only parsing).
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 # pytest's JUnit report (the version already in Cargo.lock).
@@ -28,3 +27,6 @@ roxmltree = "0.20"
 pulldown-cmark.workspace = true
 # Versions of releases (the version already in Cargo.lock).
 semver = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Environment", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading"] }

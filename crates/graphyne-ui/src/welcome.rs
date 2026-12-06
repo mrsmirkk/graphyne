@@ -4,11 +4,12 @@
 use crate::assets::Icon;
 use crate::components::{icon, kbd, small_icon_button, tooltip};
 use crate::theme::{self, c, color, color_a};
+use crate::window_frame::{TitleBar, own_controls};
 use crate::workspace::caption_buttons;
 use gpui::prelude::*;
 use gpui::{
     App, Context, FocusHandle, Focusable, KeyDownEvent, SharedString, TitlebarOptions, Window,
-    WindowControlArea, WindowDecorations, WindowOptions, div, point, px, size,
+    WindowDecorations, WindowOptions, div, point, px, size,
 };
 use std::path::PathBuf;
 
@@ -211,10 +212,10 @@ impl Render for Welcome {
             .items_center()
             .h(px(theme::TITLE_BAR_HEIGHT))
             .pl(px(if cfg!(target_os = "macos") { 80. } else { 16. }))
-            .window_control_area(WindowControlArea::Drag)
+            .title_bar_drag()
             .child(div().text_size(px(theme::UI_SMALL)).text_color(color(c::TEXT_DIM)).child("Welcome to Graphyne"))
             .child(div().flex_1())
-            .when(!cfg!(target_os = "macos"), |d| d.child(caption_buttons(window.is_maximized(), cx)));
+            .when(own_controls(window), |d| d.child(caption_buttons(window.is_maximized(), cx)));
 
         let open_button = div()
             .id("welcome-open")
@@ -335,7 +336,7 @@ impl Render for Welcome {
             })
             .when(count > 0, |d| d.child(div().id("recent-list").flex().flex_col().gap(px(2.)).flex_1().overflow_y_scroll().children(rows)));
 
-        div()
+        let root = div()
             .id("welcome")
             .key_context("Welcome")
             .track_focus(&self.focus_handle)
@@ -348,6 +349,7 @@ impl Render for Welcome {
             .text_size(px(theme::UI_TEXT))
             .text_color(color(c::TEXT))
             .child(title_bar)
-            .child(div().flex().flex_1().min_h(px(0.)).px(px(theme::GAP + 3.)).pb(px(theme::GAP + 3.)).child(sidebar).child(list))
+            .child(div().flex().flex_1().min_h(px(0.)).px(px(theme::GAP + 3.)).pb(px(theme::GAP + 3.)).child(sidebar).child(list));
+        crate::window_frame::frame(root, window)
     }
 }

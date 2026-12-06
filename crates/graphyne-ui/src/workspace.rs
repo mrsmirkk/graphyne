@@ -28,6 +28,7 @@ use crate::http_panel::{HttpEvent, HttpPanel};
 use crate::test_runner::{TestRequest, TestRunner, TestRunnerEvent};
 use graphyne_core::testing::{Framework, TestItem};
 use crate::theme::{self, c, color, color_a};
+use crate::window_frame::{TitleBar, own_controls};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, CursorStyle, Entity, FocusHandle, Focusable, ModifiersChangedEvent, MouseButton,
@@ -3629,7 +3630,7 @@ impl Workspace {
                     )
                     .when(plugin_updates, |d| d.child(div().absolute().top(px(6.)).right(px(6.)).size(px(6.)).rounded_full().bg(color(c::ACCENT))))
             })
-            .when(!cfg!(target_os = "macos"), |d| d.child(div().w(px(8.))).child(caption_buttons(window.is_maximized(), cx)));
+            .when(own_controls(window), |d| d.child(div().w(px(8.))).child(caption_buttons(window.is_maximized(), cx)));
 
         div()
             .id("title-bar")
@@ -3641,7 +3642,7 @@ impl Workspace {
             .items_center()
             .h(px(theme::TITLE_BAR_HEIGHT))
             .pl(px(8.))
-            .window_control_area(WindowControlArea::Drag)
+            .title_bar_drag()
             .child(left_cluster)
             .child(center)
             .child(right_cluster)
@@ -4502,7 +4503,7 @@ pub fn caption_buttons<V: 'static>(maximized: bool, _cx: &mut Context<V>) -> imp
 }
 
 /// Minimal title bar used by secondary windows (detached terminal).
-pub fn caption_bar<V: 'static>(title: SharedString, maximized: bool, cx: &mut Context<V>) -> impl IntoElement + use<V> {
+pub fn caption_bar<V: 'static>(title: SharedString, window: &Window, cx: &mut Context<V>) -> impl IntoElement + use<V> {
     div()
         .id("caption-bar")
         .flex()
@@ -4511,11 +4512,11 @@ pub fn caption_bar<V: 'static>(title: SharedString, maximized: bool, cx: &mut Co
         .h(px(theme::TITLE_BAR_HEIGHT))
         .pl(px(if cfg!(target_os = "macos") { 80. } else { 14. }))
         .occlude()
-        .window_control_area(WindowControlArea::Drag)
+        .title_bar_drag()
         .child(icon(Icon::Terminal, 14., color(c::TEXT_MUTED)))
         .child(div().ml(px(8.)).text_size(px(theme::UI_TEXT)).text_color(color(c::TEXT_MUTED)).child(title))
         .child(div().flex_1())
-        .when(!cfg!(target_os = "macos"), |d| d.child(caption_buttons(maximized, cx)))
+        .when(own_controls(window), |d| d.child(caption_buttons(window.is_maximized(), cx)))
 }
 
 impl Render for Workspace {
@@ -4596,7 +4597,7 @@ impl Render for Workspace {
                 .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(view.clone()))
         });
 
-        div()
+        let root = div()
             .id("workspace")
             .key_context("Workspace")
             .track_focus(&self.focus_handle)
@@ -4761,7 +4762,8 @@ impl Render for Workspace {
             .children(notifications)
             .children(menu)
             .children(self.render_python_menu(cx))
-            .children(self.db_form.clone())
+            .children(self.db_form.clone());
+        crate::window_frame::frame(root, window)
     }
 }
 

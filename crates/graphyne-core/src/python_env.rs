@@ -101,7 +101,20 @@ pub fn terminal_env(root: &Path) -> (Vec<(String, String)>, Vec<PathBuf>) {
 
 /// The uv Graphyne downloads when none is installed (official release, checked by SHA-256).
 pub const UV_VERSION: &str = "0.13.9";
-const UV_SHA256: &str = "edd61f7f5728a56cc62455386661860bdfc7bab65872f39b0c25bdcc1d8e1beb";
+
+/// uv's release package for this computer, the folder inside it that holds uv, and its SHA-256
+/// (as GitHub lists it).
+fn uv_package() -> Option<(&'static str, &'static str, &'static str)> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some(("uv-x86_64-pc-windows-msvc.zip", "", "edd61f7f5728a56cc62455386661860bdfc7bab65872f39b0c25bdcc1d8e1beb")),
+        ("linux", "x86_64") => Some((
+            "uv-x86_64-unknown-linux-gnu.tar.gz",
+            "uv-x86_64-unknown-linux-gnu",
+            "a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5",
+        )),
+        _ => None,
+    }
+}
 
 static UV_ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -149,18 +162,16 @@ pub fn get_uv(progress: &dyn Fn(Step)) -> Result<PathBuf, String> {
     if std::env::var_os("GRAPHYNE_UV_PATH").is_some_and(|p| !p.is_empty()) {
         return Err("GRAPHYNE_UV_PATH doesn't point to uv".into());
     }
-    if !(cfg!(windows) && cfg!(target_arch = "x86_64")) {
-        return Err("uv is not installed (docs.astral.sh/uv)".into());
-    }
+    let (package, inner, sha256) = uv_package().ok_or("uv is not installed (docs.astral.sh/uv)")?;
     let dir = own_uv_dir().ok_or("no folder for Graphyne's state")?;
     progress(Step::DownloadingUv);
-    let url = format!("https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/uv-x86_64-pc-windows-msvc.zip");
-    let staging = crate::download::fetch_unpacked(&url, UV_SHA256, &dir).map_err(|e| format!("could not download uv {UV_VERSION} ({e})"))?;
-    for name in ["uv.exe", "uvx.exe", "uvw.exe"] {
-        let _ = std::fs::rename(staging.join(name), dir.join(name));
+    let url = format!("https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/{package}");
+    let staging = crate::download::fetch_unpacked(&url, sha256, &dir).map_err(|e| format!("could not download uv {UV_VERSION} ({e})"))?;
+    for name in ["uv.exe", "uvx.exe", "uvw.exe", "uv", "uvx"] {
+        let _ = std::fs::rename(staging.join(inner).join(name), dir.join(name));
     }
     let _ = std::fs::remove_dir_all(&staging);
-    own_uv().ok_or_else(|| "the uv download has no uv.exe".into())
+    own_uv().ok_or_else(|| "the uv download has no uv program".into())
 }
 
 /// The tool that installs a project's packages.

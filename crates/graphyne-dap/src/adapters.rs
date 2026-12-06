@@ -209,10 +209,17 @@ fn dart(file: &Path, dir: &Path, title: &str, root: &Path) -> Result<Resolved, S
     })
 }
 
-/// netcoredbg (Samsung, MIT): the .NET debugger Graphyne downloads on first use, and its SHA-256
-/// (as GitHub lists it).
+/// netcoredbg (Samsung, MIT): the .NET debugger Graphyne downloads on first use.
 const NETCOREDBG_VERSION: &str = "3.2.0-1092";
-const NETCOREDBG_SHA256: &str = "3c410a45fa502415203a94fcb88654af65bf8e3dac158a5527a722e7a6b9274a";
+
+/// netcoredbg's package for this computer and its SHA-256 (as GitHub lists it).
+fn netcoredbg_package() -> Option<(&'static str, &'static str)> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some(("netcoredbg-win64.zip", "3c410a45fa502415203a94fcb88654af65bf8e3dac158a5527a722e7a6b9274a")),
+        ("linux", "x86_64") => Some(("netcoredbg-linux-amd64.tar.gz", "080eb3b2d2152465f599d3b33d1ee6e747794e11cc0a3773ec689f5e5f2c5afa")),
+        _ => None,
+    }
+}
 
 /// `netcoredbg.exe`: `GRAPHYNE_NETCOREDBG_PATH`, `netcoredbg` on PATH, else Graphyne's copy
 /// (about 3 MB, once).
@@ -224,21 +231,19 @@ fn netcoredbg(progress: &dyn Fn(&str)) -> Result<PathBuf, String> {
         return Ok(p);
     }
     let dir = graphyne_core::session::state_dir().ok_or("no folder for Graphyne's state")?.join("adapters").join(format!("netcoredbg-{NETCOREDBG_VERSION}"));
-    let exe = dir.join("netcoredbg").join("netcoredbg.exe");
+    let exe = dir.join("netcoredbg").join(if cfg!(windows) { "netcoredbg.exe" } else { "netcoredbg" });
     if exe.is_file() {
         return Ok(exe);
     }
-    if !(cfg!(windows) && cfg!(target_arch = "x86_64")) {
-        return Err("Install netcoredbg (github.com/Samsung/netcoredbg) to debug C#".into());
-    }
+    let (package, sha256) = netcoredbg_package().ok_or("Install netcoredbg (github.com/Samsung/netcoredbg) to debug C#")?;
     progress(&format!("Downloading the .NET debugger (netcoredbg {NETCOREDBG_VERSION}, about 3 MB, once)…"));
-    let url = format!("https://github.com/Samsung/netcoredbg/releases/download/{NETCOREDBG_VERSION}/netcoredbg-win64.zip");
-    let staging = graphyne_core::download::fetch_unpacked(&url, NETCOREDBG_SHA256, &dir)
+    let url = format!("https://github.com/Samsung/netcoredbg/releases/download/{NETCOREDBG_VERSION}/{package}");
+    let staging = graphyne_core::download::fetch_unpacked(&url, sha256, &dir)
         .map_err(|e| format!("Could not download the .NET debugger (netcoredbg {NETCOREDBG_VERSION}) from {url}: {e}. Check the connection"))?;
     let moved = std::fs::rename(staging.join("netcoredbg"), dir.join("netcoredbg"));
     let _ = std::fs::remove_dir_all(&staging);
     moved.map_err(|e| format!("installing netcoredbg: {e}"))?;
-    if exe.is_file() { Ok(exe) } else { Err("the netcoredbg package has no netcoredbg.exe".into()) }
+    if exe.is_file() { Ok(exe) } else { Err("the netcoredbg package has no netcoredbg program".into()) }
 }
 
 /// C# through netcoredbg: the project (or, .NET 10, the single file) is built with `dotnet
@@ -523,9 +528,17 @@ fn pick_test_binary(json_lines: &str, build_args: &[String]) -> Option<PathBuf> 
 }
 
 /// The CodeLLDB release Graphyne downloads on first use (Vadim Chugunov, MIT: LLDB with Rust
-/// support and a DAP adapter, from its VS Code package), and its SHA-256 (as GitHub lists it).
+/// support and a DAP adapter, from its VS Code package).
 const CODELLDB_VERSION: &str = "1.12.3";
-const CODELLDB_SHA256: &str = "a916e509308dac817732f63ca604a8b93ed29cd16f38a2fa9f0b64ed58e8f51a";
+
+/// CodeLLDB's package for this computer and its SHA-256 (as GitHub lists it).
+fn codelldb_package() -> Option<(&'static str, &'static str)> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some(("codelldb-win32-x64.vsix", "a916e509308dac817732f63ca604a8b93ed29cd16f38a2fa9f0b64ed58e8f51a")),
+        ("linux", "x86_64") => Some(("codelldb-linux-x64.vsix", "1cd7f386598022b51a5b93b9ffa23e812b23f519cfe1833384ec4bef4bfd1be1")),
+        _ => None,
+    }
+}
 
 /// `codelldb.exe`: `GRAPHYNE_CODELLDB_PATH` (the unpacked `extension` folder or the exe itself),
 /// else Graphyne's copy, downloaded (about 50 MB) and checked on first use.
@@ -540,17 +553,15 @@ fn codelldb(progress: &dyn Fn(&str)) -> Result<PathBuf, String> {
     if exe.is_file() {
         return Ok(exe);
     }
-    if !(cfg!(windows) && cfg!(target_arch = "x86_64")) {
-        return Err("No LLDB debug adapter found: install lldb-dap (LLVM) or CodeLLDB".into());
-    }
+    let (package, sha256) = codelldb_package().ok_or("No LLDB debug adapter found: install lldb-dap (LLVM) or CodeLLDB")?;
     progress(&format!("Downloading the Rust debugger (CodeLLDB {CODELLDB_VERSION}, about 50 MB, once)…"));
-    let url = format!("https://github.com/vadimcn/codelldb/releases/download/v{CODELLDB_VERSION}/codelldb-win32-x64.vsix");
-    let staging = graphyne_core::download::fetch_unpacked(&url, CODELLDB_SHA256, &dir)
+    let url = format!("https://github.com/vadimcn/codelldb/releases/download/v{CODELLDB_VERSION}/{package}");
+    let staging = graphyne_core::download::fetch_unpacked(&url, sha256, &dir)
         .map_err(|e| format!("Could not download the Rust debugger (CodeLLDB {CODELLDB_VERSION}) from {url}: {e}. Check the connection, or install lldb-dap (LLVM)"))?;
     let moved = std::fs::rename(staging.join("extension"), dir.join("extension"));
     let _ = std::fs::remove_dir_all(&staging);
     moved.map_err(|e| format!("installing CodeLLDB: {e}"))?;
-    if exe.is_file() { Ok(exe) } else { Err("the CodeLLDB package has no adapter/codelldb.exe".into()) }
+    if exe.is_file() { Ok(exe) } else { Err("the CodeLLDB package has no adapter/codelldb".into()) }
 }
 
 /// The js-debug release Graphyne downloads on first use (Microsoft, MIT), and its SHA-256.

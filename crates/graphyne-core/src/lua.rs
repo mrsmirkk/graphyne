@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 /// The lua-debug release Graphyne downloads (from Open VSX) and its SHA-256 (as Open VSX lists it).
 pub const LUA_DEBUG_VERSION: &str = "2.3.0";
-const LUA_DEBUG_SHA256: &str = "f86710b01e755dd5d3d55c44441c7c0991dd47e515851c871801d6003f894d3d";
 
 /// Lua interpreters on PATH, in the order Run and Debug look for them.
 const NAMES: [&str; 8] = ["lua", "lua5.4", "lua54", "lua5.5", "lua55", "luajit", "lua5.3", "lua5.1"];
@@ -42,9 +41,11 @@ fn runtime_for_banner(text: &str) -> Option<&'static str> {
     })
 }
 
-fn platform() -> Option<&'static str> {
+/// The extension's platform for this computer and its SHA-256 (as Open VSX lists it).
+fn platform() -> Option<(&'static str, &'static str)> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => Some("win32-x64"),
+        ("windows", "x86_64") => Some(("win32-x64", "f86710b01e755dd5d3d55c44441c7c0991dd47e515851c871801d6003f894d3d")),
+        ("linux", "x86_64") => Some(("linux-x64", "46dd2b681e89c5de372302bfa4c0853a0d1f2885f7301b1ac0706efbce667067")),
         _ => None,
     }
 }
@@ -70,11 +71,11 @@ pub fn lua_debug(progress: &dyn Fn(&str)) -> Result<PathBuf, String> {
     if std::env::var_os("GRAPHYNE_LUA_DEBUG_PATH").is_some_and(|p| !p.is_empty()) {
         return Err("GRAPHYNE_LUA_DEBUG_PATH doesn't point to the lua-debug extension folder".into());
     }
-    let plat = platform().ok_or("Lua debugging is available on Windows x64 for now")?;
+    let (plat, sha256) = platform().ok_or("Lua debugging is available on Windows and Linux x64 for now")?;
     let dir = own_dir().ok_or("no folder for Graphyne's state")?;
     progress(&format!("Downloading the Lua debugger (lua-debug {LUA_DEBUG_VERSION}, about 10 MB, once)…"));
     let url = format!("https://open-vsx.org/api/actboy168/lua-debug/{plat}/{LUA_DEBUG_VERSION}/file/actboy168.lua-debug-{LUA_DEBUG_VERSION}@{plat}.vsix");
-    let staging = crate::download::fetch_unpacked(&url, LUA_DEBUG_SHA256, &dir)
+    let staging = crate::download::fetch_unpacked(&url, sha256, &dir)
         .map_err(|e| format!("Could not download the Lua debugger (lua-debug {LUA_DEBUG_VERSION}) from {url}: {e}. Check the connection"))?;
     let moved = std::fs::rename(staging.join("extension"), dir.join("extension"));
     let _ = std::fs::remove_dir_all(&staging);
@@ -84,7 +85,7 @@ pub fn lua_debug(progress: &dyn Fn(&str)) -> Result<PathBuf, String> {
 
 /// `runtime` (`lua54`, `luajit`…) from lua-debug: Graphyne's Lua.
 fn runtime_exe(ext: &Path, runtime: &str) -> Option<PathBuf> {
-    let exe = ext.join("runtime").join(platform()?).join(runtime).join(if cfg!(windows) { "lua.exe" } else { "lua" });
+    let exe = ext.join("runtime").join(platform()?.0).join(runtime).join(if cfg!(windows) { "lua.exe" } else { "lua" });
     exe.is_file().then_some(exe)
 }
 

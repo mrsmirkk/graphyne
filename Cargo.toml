@@ -106,6 +106,8 @@ lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
 
-# Local gpui 0.2.2 with startup fixes (see third_party/gpui/GRAPHYNE-CHANGES.md).
+# Local gpui 0.2.2 with startup fixes (see third_party/gpui/GRAPHYNE-CHANGES.md), and xattr
+# 0.2.3 that builds with today's libc on Linux (third_party/xattr/GRAPHYNE-CHANGES.md).
 [patch.crates-io]
 gpui = { path = "third_party/gpui" }
+xattr = { path = "third_party/xattr" }

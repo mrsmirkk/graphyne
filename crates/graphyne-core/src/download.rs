@@ -1,7 +1,8 @@
 //! Pinned downloads of helper tools (the JavaScript debugger, uv): the file is checked
 //! against a known SHA-256 and unpacked next to its final place, so a broken or tampered
 //! download leaves nothing behind. Uses the system's own curl and tar (Windows 10+, which
-//! unpack both .tar.gz and .zip). Blocking — call from background threads.
+//! unpack both .tar.gz and .zip; elsewhere Graphyne unpacks zips itself). Blocking — call from
+//! background threads.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -111,11 +112,21 @@ pub fn fetch_unpacked(url: &str, sha256: &str, dir: &Path) -> Result<PathBuf, St
     let staging = dir.join("unpacking");
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-    let out = hidden(&system_tool("tar")).arg("-xf").arg(&archive).arg("-C").arg(&staging).output().map_err(|e| format!("tar: {e}"))?;
+    let unpacked = unpack(&archive, &staging);
     let _ = std::fs::remove_file(&archive);
-    if !out.status.success() {
+    if let Err(e) = unpacked {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!("unpacking failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!("unpacking failed: {e}"));
     }
     Ok(staging)
+}
+
+/// Unpack a .zip / .vsix / .tar.gz `archive` into the existing folder `into`. Windows' tar reads
+/// all of them; GNU tar has no zip support, so zips are unpacked by Graphyne itself there.
+pub fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
+    if !cfg!(windows) && crate::unzip::is_zip(archive) {
+        return crate::unzip::extract(archive, into);
+    }
+    let out = hidden(&system_tool("tar")).arg("-xf").arg(archive).arg("-C").arg(into).output().map_err(|e| format!("tar: {e}"))?;
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }

@@ -39,6 +39,7 @@ pub mod todo;
 pub mod update;
 pub mod settings;
 pub mod toolchain;
+pub mod unzip;
 
 pub use buffer::{Buffer, EditDelta, LineEnding, Selection, TextPoint};
 pub use language::LanguageId;
