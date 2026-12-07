@@ -61,6 +61,9 @@ from `Cargo.toml`. Everything else is unchanged except:
   it from `TitlebarOptions`), so taskbars and window switchers showed the compositor's
   placeholder ("top-level window of graphyne") until something called `set_title`. The
   title is set when the toplevel is created.
+- `src/platform/linux/wayland/client.rs` — the outputs were bound at start, but their geometry
+  only arrived once the event loop ran, after the first window was opened: `displays()` was
+  empty for it, and it couldn't be sized for the screen. One roundtrip at start reads them.
 - `src/platform/linux/x11/display.rs`, `client.rs`, `window.rs` — a display was a whole X
   screen, which spans every monitor: with two monitors a new window was sized for their
   combined width and centred across the seam. Displays are now the screen's RandR 1.5

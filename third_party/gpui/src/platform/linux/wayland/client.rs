@@ -619,6 +619,12 @@ impl WaylandClient {
             event_loop: Some(event_loop),
         }));
 
+        // The outputs' geometry arrives as events: read them now, so windows opened before the
+        // event loop runs (the first one) can be sized for the screen.
+        event_queue
+            .roundtrip(&mut WaylandClientStatePtr(Rc::downgrade(&state)))
+            .log_err();
+
         WaylandSource::new(conn, event_queue)
             .insert(handle)
             .unwrap();
