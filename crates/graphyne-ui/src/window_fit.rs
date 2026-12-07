@@ -72,9 +72,20 @@ pub fn pick_display(displays: &[Bounds<Pixels>], primary: Option<usize>, saved: 
         .map(|(ix, _)| ix)
 }
 
+/// The screen to size a new window for when there is no primary one (Wayland has none, and
+/// the compositor picks the monitor): the smallest, so the window fits wherever it lands.
+fn smallest_display(displays: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
+    let area = |d: &Bounds<Pixels>| f32::from(d.size.width) * f32::from(d.size.height);
+    displays.iter().filter(|d| area(d) > 0.).min_by(|a, b| area(a).total_cmp(&area(b))).copied()
+}
+
 /// A new window of this kind on the primary display.
 pub fn new_window(sizing: WindowSizing, cx: &App) -> WindowBounds {
-    let display = cx.primary_display().map(|d| d.bounds()).unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(720.))));
+    let display = cx
+        .primary_display()
+        .map(|d| d.bounds())
+        .or_else(|| smallest_display(&cx.displays().iter().map(|d| d.bounds()).collect::<Vec<_>>()))
+        .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(720.))));
     fit_new(display, sizing)
 }
 
@@ -95,6 +106,16 @@ mod tests {
 
     fn inside(b: Bounds<Pixels>, display: Bounds<Pixels>) -> bool {
         b.left() >= display.left() && b.right() <= display.right() && b.top() >= display.top() && b.bottom() <= display.bottom() - px(TASKBAR)
+    }
+
+    #[test]
+    fn without_a_primary_display_the_smallest_one_sizes_new_windows() {
+        let laptop = rect(0., 0., 1366., 768.);
+        let monitor = rect(1366., 0., 2560., 1440.);
+        assert_eq!(smallest_display(&[monitor, laptop]), Some(laptop));
+        // An output whose size hasn't arrived yet doesn't count.
+        assert_eq!(smallest_display(&[rect(0., 0., 0., 0.), monitor]), Some(monitor));
+        assert_eq!(smallest_display(&[]), None);
     }
 
     #[test]

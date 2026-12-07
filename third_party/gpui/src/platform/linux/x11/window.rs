@@ -396,9 +396,10 @@ impl X11WindowState {
         appearance: WindowAppearance,
         parent_window: Option<xproto::Window>,
     ) -> anyhow::Result<Self> {
+        // A display id is a screen's or one of its monitors'.
         let x_screen_index = params
             .display_id
-            .map_or(x_main_screen_index, |did| did.0 as usize);
+            .map_or(x_main_screen_index, X11Display::screen_of);
 
         let visual_set = find_visuals(xcb, x_screen_index);
 
@@ -664,7 +665,17 @@ impl X11WindowState {
                 BladeRenderer::new(gpu_context, &raw_window, config)?
             };
 
-            let display = Rc::new(X11Display::new(xcb, scale_factor, x_screen_index)?);
+            // The monitor asked for, else the screen's primary one (or the whole screen).
+            let display = params
+                .display_id
+                .and_then(|id| {
+                    X11Display::all(xcb, scale_factor, x_screen_index)
+                        .into_iter()
+                        .find(|display| display.id() == id)
+                })
+                .or_else(|| X11Display::primary(xcb, scale_factor, x_screen_index))
+                .with_context(|| format!("No display found on screen {x_screen_index}"))?;
+            let display = Rc::new(display);
 
             Ok(Self {
                 client,

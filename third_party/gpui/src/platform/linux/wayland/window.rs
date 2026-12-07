@@ -295,6 +295,12 @@ impl WaylandWindow {
             toplevel.set_min_size(size.width.0 as i32, size.height.0 as i32);
         }
 
+        // The title asked for (X11 sets it too); without it the taskbar and window switcher
+        // show the compositor's placeholder.
+        if let Some(title) = params.titlebar.as_ref().and_then(|t| t.title.as_ref()) {
+            toplevel.set_title(title.to_string());
+        }
+
         if let Some(fractional_scale_manager) = globals.fractional_scale_manager.as_ref() {
             fractional_scale_manager.get_fractional_scale(&surface, &globals.qh, surface.id());
         }

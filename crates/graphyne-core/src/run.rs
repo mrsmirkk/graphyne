@@ -87,7 +87,8 @@ pub fn plan_with_args(file: &Path, project_root: &Path, shell: ShellKind, args: 
     let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let tmp_exe = match shell {
         ShellKind::PowerShell => "\"$env:TEMP\\graphyne-run.exe\"".to_string(),
-        ShellKind::Posix => "/tmp/graphyne-run".to_string(),
+        // Per user: /tmp is shared, and another user's file there can't be replaced.
+        ShellKind::Posix => "\"${TMPDIR:-/tmp}/graphyne-run-$(id -u)\"".to_string(),
     };
     let and_then = |build: String, run: String| match shell {
         ShellKind::PowerShell => format!("{build}; if ($?) {{ & {run} }}"),
@@ -130,7 +131,7 @@ pub fn plan_with_args(file: &Path, project_root: &Path, shell: ShellKind, args: 
         LanguageId::Kotlin => {
             let jar = match shell {
                 ShellKind::PowerShell => "\"$env:TEMP\\graphyne-run.jar\"".to_string(),
-                ShellKind::Posix => "/tmp/graphyne-run.jar".to_string(),
+                ShellKind::Posix => "\"${TMPDIR:-/tmp}/graphyne-run-$(id -u).jar\"".to_string(),
             };
             let build = format!("kotlinc {f} -include-runtime -d {jar}");
             let run = match shell {
@@ -212,6 +213,11 @@ mod tests {
         assert_eq!(cmd(&tmp.join("crate").join("src").join("main.rs"), "-v \"a b\""), "cargo run -- -v \"a b\"");
         // A compiled file: the arguments go to the program, after the build.
         assert!(cmd(&tmp.join("main.c"), "x").ends_with("graphyne-run.exe\" x }"));
+        // In a Posix shell the program goes to the user's own file, not one shared in /tmp.
+        match plan_with_args(&tmp.join("main.c"), &tmp, ShellKind::Posix, "x") {
+            RunPlan::Pty { command, .. } => assert!(command.ends_with("&& \"${TMPDIR:-/tmp}/graphyne-run-$(id -u)\" x"), "{command}"),
+            other => panic!("{other:?}"),
+        }
         // No arguments: nothing changes.
         assert_eq!(cmd(&tmp.join("app.js"), "  "), cmd(&tmp.join("app.js"), ""));
         let _ = std::fs::remove_dir_all(&tmp);

@@ -57,6 +57,15 @@ from `Cargo.toml`. Everything else is unchanged except:
   on WSLg (whose compositor offers version 1) Graphyne panicked at start with
   `UnsupportedVersion`. Version 1 is accepted: versions 2–5 only add events (tiled states,
   configure bounds, window-manager capabilities) that gpui handles when they come.
+- `src/platform/linux/wayland/window.rs` — a new window got no title on Wayland (X11 sets
+  it from `TitlebarOptions`), so taskbars and window switchers showed the compositor's
+  placeholder ("top-level window of graphyne") until something called `set_title`. The
+  title is set when the toplevel is created.
+- `src/platform/linux/x11/display.rs`, `client.rs`, `window.rs` — a display was a whole X
+  screen, which spans every monitor: with two monitors a new window was sized for their
+  combined width and centred across the seam. Displays are now the screen's RandR 1.5
+  monitors (ids above `0x1000` encode the screen and the monitor; the primary monitor is
+  the primary display), and the whole screen only when RandR can't list them.
 
 To update gpui: copy the new release over this folder (minus `examples/`, `docs/`), drop the
 `[[example]]` tables again and re-apply the changes above.
