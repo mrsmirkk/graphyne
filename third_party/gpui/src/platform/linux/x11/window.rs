@@ -1619,7 +1619,8 @@ impl PlatformWindow for X11Window {
             && !state.client_side_decorations_supported
         {
             log::info!(
-                "x11: no compositor present, falling back to server-side window decorations"
+                "x11: client-side decorations need a compositor and _GTK_FRAME_EXTENTS, \
+                 falling back to server-side window decorations"
             );
             decorations = crate::WindowDecorations::Server;
         }

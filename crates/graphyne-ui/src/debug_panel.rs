@@ -6,7 +6,7 @@ use crate::debugger::{Debugger, Status};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{self, c, color};
 use gpui::prelude::*;
-use gpui::{Context, Entity, EventEmitter, ScrollHandle, SharedString, Subscription, Window, div, px};
+use gpui::{Context, Entity, EventEmitter, ScrollHandle, SharedString, Subscription, Window, div, px, relative};
 
 pub enum DebugPanelEvent {
     ShowTerminal,
@@ -46,6 +46,7 @@ impl DebugPanel {
             .flex()
             .items_center()
             .justify_center()
+            .flex_none()
             .size(px(26.))
             .rounded(px(6.))
             .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(color(c::HOVER))).on_click(move |_, _, cx| debugger.update(cx, |d, cx| f(d, cx))))
@@ -106,6 +107,7 @@ impl Render for DebugPanel {
                 div()
                     .id("dbg-terminal-tab")
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(6.))
                     .h(px(26.))
@@ -132,11 +134,12 @@ impl Render for DebugPanel {
                     .bg(color(c::TAB_FOCUSED))
                     .text_size(px(theme::UI_TEXT))
                     .text_color(color(c::TEXT))
-                    .child(icon(Icon::Bug, 13., color(c::GREEN)))
-                    .child(title),
+                    .min_w(px(0.))
+                    .child(div().flex_none().child(icon(Icon::Bug, 13., color(c::GREEN))))
+                    .child(div().min_w(px(0.)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(title)),
             )
-            .child(div().ml(px(10.)).text_size(px(theme::UI_SMALL)).text_color(color(status_color)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(status_text))
-            .when(!adapter.is_empty(), |h| h.child(div().ml(px(8.)).text_size(px(11.)).text_color(color(c::TEXT_FAINT)).child(adapter)))
+            .child(div().ml(px(10.)).min_w(px(0.)).text_size(px(theme::UI_SMALL)).text_color(color(status_color)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(status_text))
+            .when(!adapter.is_empty(), |h| h.child(div().ml(px(8.)).min_w(px(0.)).whitespace_nowrap().overflow_hidden().text_size(px(11.)).text_color(color(c::TEXT_FAINT)).child(adapter)))
             .child(div().flex_1())
             .child(if running {
                 self.tool("dbg-pause", Icon::Pause, "Pause", None, true, c::TEXT, Debugger::pause, cx)
@@ -153,7 +156,9 @@ impl Render for DebugPanel {
         let frames_col = div()
             .flex()
             .flex_col()
-            .w(px(260.))
+            // A share of a narrow panel (one beside the right panel), so Variables keeps some room.
+            .w(relative(0.25))
+            .max_w(px(260.))
             .flex_none()
             .border_r_1()
             .border_color(color(c::BORDER))
@@ -240,7 +245,8 @@ impl Render for DebugPanel {
         let console_col = div()
             .flex()
             .flex_col()
-            .w(px(380.))
+            .w(relative(0.36))
+            .max_w(px(380.))
             .flex_none()
             .child(column_title("CONSOLE"))
             .child(
