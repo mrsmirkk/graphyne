@@ -53,6 +53,10 @@ from `Cargo.toml`. Everything else is unchanged except:
   of the merge window. The element now records its hitbox of the frame being drawn
   (`tooltip_hitbox`), and the tooltip's prepaint check hit-tests the finished frame
   (`Window::hitbox_hovered_in_next_frame`): a covered element's tooltip goes away.
+- `src/platform/linux/wayland/client.rs` — `xdg_wm_base` was bound at versions 2–5 only, so
+  on WSLg (whose compositor offers version 1) Graphyne panicked at start with
+  `UnsupportedVersion`. Version 1 is accepted: versions 2–5 only add events (tiled states,
+  configure bounds, window-manager capabilities) that gpui handles when they come.
 
 To update gpui: copy the new release over this folder (minus `examples/`, `docs/`), drop the
 `[[example]]` tables again and re-apply the changes above.
