@@ -115,7 +115,7 @@ impl DbStore {
     }
 
     /// Add a server connection (`id` empty) or change one; the password goes to the
-    /// Credential Manager (an empty one removes it). Returns the connection's id.
+    /// system's credential store (an empty one removes it). Returns the connection's id.
     pub fn save_server(&mut self, id: Option<&str>, name: &str, mut kind: DbKind, password: String, ssh_password: String, cx: &mut Context<Self>) -> String {
         let others: Vec<DbConfig> = self.entries.iter().filter(|e| Some(e.config.id.as_str()) != id).map(|e| e.config.clone()).collect();
         let existing = id.and_then(|id| self.entry(id)).map(|e| e.config.clone());

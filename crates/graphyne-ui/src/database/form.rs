@@ -1,5 +1,5 @@
 //! New / Edit Connection: a dialog for PostgreSQL and MySQL / MariaDB servers, with Test,
-//! optionally through an SSH tunnel. Passwords are kept in the Windows Credential Manager,
+//! optionally through an SSH tunnel. Passwords are kept in the system's credential store,
 //! never in Graphyne's files.
 
 use super::DbStore;
@@ -451,7 +451,7 @@ impl Render for ConnectionForm {
                 .child(row().child(label("SSH password")).child(field(&self.ssh_password, window, cx)))
                 .child(div().text_size(px(11.5)).text_color(color(c::TEXT_DIM)).child("Host and Port above are as the SSH host sees them (often localhost)."))
             })
-            .child(div().text_size(px(11.5)).text_color(color(c::TEXT_DIM)).child("Passwords are kept in the Windows Credential Manager, not in Graphyne's files."))
+            .child(div().text_size(px(11.5)).text_color(color(c::TEXT_DIM)).child(format!("Passwords are kept in {}, not in Graphyne's files.", graphyne_db::secrets::STORE)))
             .children(status)
             .child(
                 div()

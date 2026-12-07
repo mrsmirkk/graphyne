@@ -45,12 +45,12 @@ fn need(program: &'static str, lang: LanguageId) -> Result<PathBuf, String> {
     })
 }
 
-/// A folder in the temp directory for one file's debug build (emptied first).
+/// A folder in the user's temp directory for one file's debug build (emptied first).
 fn build_dir(kind: &str, file: &Path) -> Result<PathBuf, String> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     file.hash(&mut h);
-    let dir = std::env::temp_dir().join(format!("graphyne-debug-{kind}")).join(format!("{:016x}", h.finish()));
+    let dir = graphyne_core::fs_util::user_temp_dir().join(format!("graphyne-debug-{kind}")).join(format!("{:016x}", h.finish()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
@@ -554,10 +554,10 @@ fn codelldb(progress: &dyn Fn(&str)) -> Result<PathBuf, String> {
         return Ok(exe);
     }
     let (package, sha256) = codelldb_package().ok_or("No LLDB debug adapter found: install lldb-dap (LLVM) or CodeLLDB")?;
-    progress(&format!("Downloading the Rust debugger (CodeLLDB {CODELLDB_VERSION}, about 50 MB, once)…"));
+    progress(&format!("Downloading the LLDB debugger for Rust, C and C++ (CodeLLDB {CODELLDB_VERSION}, about 50 MB, once)…"));
     let url = format!("https://github.com/vadimcn/codelldb/releases/download/v{CODELLDB_VERSION}/{package}");
     let staging = graphyne_core::download::fetch_unpacked(&url, sha256, &dir)
-        .map_err(|e| format!("Could not download the Rust debugger (CodeLLDB {CODELLDB_VERSION}) from {url}: {e}. Check the connection, or install lldb-dap (LLVM)"))?;
+        .map_err(|e| format!("Could not download the LLDB debugger (CodeLLDB {CODELLDB_VERSION}) from {url}: {e}. Check the connection, or install lldb-dap (LLVM)"))?;
     let moved = std::fs::rename(staging.join("extension"), dir.join("extension"));
     let _ = std::fs::remove_dir_all(&staging);
     moved.map_err(|e| format!("installing CodeLLDB: {e}"))?;
@@ -785,7 +785,7 @@ fn gdb_speaks_dap(gdb: &Path) -> bool {
 }
 
 fn native(file: &Path, dir: &Path, title: &str, lang: LanguageId, progress: &dyn Fn(&str)) -> Result<Resolved, String> {
-    let exe = std::env::temp_dir().join(if cfg!(windows) { "graphyne-debug.exe" } else { "graphyne-debug" });
+    let exe = graphyne_core::fs_util::user_temp_dir().join(if cfg!(windows) { "graphyne-debug.exe" } else { "graphyne-debug" });
     let compiler = if lang == LanguageId::Cpp { "g++" } else { "gcc" };
     need(compiler, lang)?;
     progress(&format!("Compiling with {compiler}…"));
@@ -877,7 +877,7 @@ fn go(file: &Path, dir: &Path, title: &str, progress: &dyn Fn(&str)) -> Result<R
         // tab on Windows) and builds into the temp folder, not `__debug_bin.exe` in the project.
         launch: json!({
             "request": "launch", "name": format!("Graphyne: {title}"), "mode": "debug", "program": program, "cwd": dir,
-            "outputMode": "remote", "output": std::env::temp_dir().join(if cfg!(windows) { "graphyne-debug-go.exe" } else { "graphyne-debug-go" })
+            "outputMode": "remote", "output": graphyne_core::fs_util::user_temp_dir().join(if cfg!(windows) { "graphyne-debug-go.exe" } else { "graphyne-debug-go" })
         }),
     })
 }

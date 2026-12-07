@@ -99,7 +99,11 @@ fn clean_error(stderr: &str, stdout: &str) -> String {
     }
     let text = format!("{stderr}\n{stdout}");
     if text.contains("terminal prompts disabled") || text.contains("could not read Username") {
-        return "Git needs your credentials for this remote: sign in once with Git Credential Manager (git push in a terminal)".into();
+        return if cfg!(windows) {
+            "Git needs your credentials for this remote: sign in once with Git Credential Manager (git push in a terminal)".into()
+        } else {
+            "Git needs your credentials for this remote: sign in once (git push in a terminal) with a credential helper or an SSH key".into()
+        };
     }
     if text.contains("[rejected]") && (text.contains("fetch first") || text.contains("non-fast-forward")) {
         return "Push rejected: the remote has commits you don't have yet. Pull first, then push".into();

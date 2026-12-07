@@ -2,7 +2,24 @@
 
 use anyhow::{Context, Result};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// A folder for build outputs that only this user writes: the temp folder on Windows (already
+/// per user), `~/.cache/graphyne/tmp` elsewhere — `/tmp` is shared, and a file another user left
+/// there can't be replaced.
+pub fn user_temp_dir() -> PathBuf {
+    if cfg!(windows) {
+        return std::env::temp_dir();
+    }
+    match dirs::cache_dir() {
+        Some(cache) => {
+            let dir = cache.join("graphyne").join("tmp");
+            let _ = std::fs::create_dir_all(&dir);
+            dir
+        }
+        None => std::env::temp_dir(),
+    }
+}
 
 /// Atomically replace `path` with `contents`: write a sibling temp file, fsync, rename.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {

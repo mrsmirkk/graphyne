@@ -1,7 +1,17 @@
 //! Database passwords in the operating system's credential store (the Windows Credential
-//! Manager), never in Graphyne's files. Each connection has its own key.
+//! Manager, the macOS Keychain, the Secret Service on Linux), never in Graphyne's files. Each
+//! connection has its own key.
 
 const SERVICE: &str = "Graphyne";
+
+/// Where the passwords go on this system, for the UI.
+pub const STORE: &str = if cfg!(windows) {
+    "the Windows Credential Manager"
+} else if cfg!(target_os = "macos") {
+    "the macOS Keychain"
+} else {
+    "the system keyring (Secret Service)"
+};
 
 /// A fresh, unique key for a connection's password.
 pub fn new_key(id: &str) -> String {

@@ -60,7 +60,7 @@ single portable `.exe`.
   history of a file or of a few lines, tags, interactive rebase.
 - **Databases built in** — SQLite, PostgreSQL and MySQL / MariaDB: a schema browser, an SQL
   console, a fast data grid with editing, export and CSV import, SSH tunnels; passwords stay in
-  the Windows Credential Manager.
+  the system's credential store (the Windows Credential Manager; the Secret Service on Linux).
 - **HTTP client** — requests written in `.http` files, sent with ▶ or `Ctrl+Enter` from the
   editor; the answer beside them, environments for `{{variables}}`. The files are highlighted,
   complete variables, methods and headers, and underline a variable defined nowhere.
@@ -374,7 +374,8 @@ single portable `.exe`.
   MariaDB** servers (host, port, database, user, SSL
   mode, Test Connection; tables of other schemas shown as `schema.table`) and **SQLite**, which is
   built in — opening a `.db` / `.sqlite` file from the project tree adds it.
-- **Passwords are kept in the Windows Credential Manager**, never in Graphyne's files.
+- **Passwords are kept in the Windows Credential Manager** (on Linux, the desktop's Secret
+  Service), never in Graphyne's files.
 - **SSH tunnels**: a PostgreSQL or MySQL connection can go through an SSH host (SSH tunnel → On:
   host, port, user, key file, password or the key's passphrase). Graphyne uses Windows' own
   OpenSSH client, so `~/.ssh/config`, your keys and ssh-agent work as in a terminal. New host keys
@@ -649,7 +650,8 @@ does for Intel and AMD; also software rendering, slowly). On Linux it keeps its 
 desktop's Secret Service (GNOME Keyring, KWallet). `packaging/package-linux.sh` writes
 `dist/Graphyne-<version>-linux-x64.tar.gz`; `install-desktop-entry.sh` inside it adds Graphyne to
 the application menu. The *Linux package* workflow in Actions builds the same package on Ubuntu
-22.04 (glibc 2.35 or newer).
+22.04 (glibc 2.35 or newer). It also runs under WSLg on Windows 11 (checked on Ubuntu 24.04 with
+`mesa-vulkan-drivers`, `gnome-keyring` and `xdg-desktop-portal-gtk`).
 
 ## Project layout
 
@@ -664,7 +666,7 @@ the application menu. The *Linux package* workflow in Actions builds the same pa
 | [`crates/graphyne-terminal`](crates/graphyne-terminal) | Terminal emulation (alacritty_terminal) on a pseudo-console. |
 | [`crates/graphyne-git`](crates/graphyne-git) | Git through libgit2: status, history graph, diffs, partial commits. |
 | [`crates/graphyne-lua`](crates/graphyne-lua) | The LuaJIT extension host: sandbox, permissions, API. |
-| [`third_party/gpui`](third_party/gpui) | GPUI 0.2.2 with a few Windows fixes ([what changed](third_party/gpui/GRAPHYNE-CHANGES.md)). |
+| [`third_party/gpui`](third_party/gpui) | GPUI 0.2.2 with a few Windows and Linux fixes ([what changed](third_party/gpui/GRAPHYNE-CHANGES.md)). |
 | [`third_party/xattr`](third_party/xattr) | xattr 0.2.3 (needed by GPUI on Linux), fixed to build with today's libc ([what changed](third_party/xattr/GRAPHYNE-CHANGES.md)). |
 | [`extensions`](extensions) | Example extensions (Nord theme, Zig language). |
 | [`assets`](assets) | App icon and UI / file icons. |

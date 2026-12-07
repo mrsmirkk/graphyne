@@ -1,5 +1,5 @@
 //! Saved connections of a project (`databases.json` in Graphyne's state folder for it).
-//! Passwords are never written here: they live in the Windows Credential Manager
+//! Passwords are never written here: they live in the system's credential store
 //! ([`crate::secrets`]), under the connection's `secret` key.
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,7 @@ pub struct ServerConfig {
     pub database: String,
     pub user: String,
     pub ssl: SslMode,
-    /// Credential Manager key of the password; `None` when there is no password.
+    /// Credential store key of the password; `None` when there is no password.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
     /// Reach the server through an SSH tunnel (`host` / `port` are then as seen from there).
@@ -60,7 +60,7 @@ pub struct SshConfig {
     /// A private key file; `None`: the user's usual keys and ssh-agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_file: Option<String>,
-    /// Credential Manager key of the SSH password / key passphrase.
+    /// Credential store key of the SSH password / key passphrase.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
 }
