@@ -27,8 +27,7 @@ jobs:
           LSP_PROBE_WAIT: 60
         run: |
           cargo build --locked -p graphyne-lsp --example lsp_probe
-          for s in cargo pyproject rustfmt ruff; do curl -fsS -o /dev/null -w "$s.json %{http_code}
-" "https://json.schemastore.org/$s.json"; done
+          for s in cargo pyproject rustfmt ruff; do curl -fsS -o /dev/null -w "$s.json %{http_code}\n" "https://json.schemastore.org/$s.json"; done
           d="$RUNNER_TEMP/tomldemo"
           mkdir -p "$d"
           printf '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n' > "$d/Cargo.toml"
