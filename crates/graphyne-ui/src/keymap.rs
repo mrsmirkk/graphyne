@@ -316,13 +316,14 @@ mod tests {
         let mut s = Settings::default();
         let dup = command("duplicate_line").unwrap();
         let search = command("search_everywhere").unwrap();
-        // Ctrl+D for a Workspace command collides with Duplicate Line in the editor.
-        assert_eq!(conflicts(search, "ctrl-d", &s).iter().map(|c| c.id).collect::<Vec<_>>(), ["duplicate_line"]);
+        // Ctrl+D (Cmd+D on macOS) for a Workspace command collides with Duplicate Line in the editor.
+        let mod_d = if cfg!(target_os = "macos") { "cmd-d" } else { "ctrl-d" };
+        assert_eq!(conflicts(search, mod_d, &s).iter().map(|c| c.id).collect::<Vec<_>>(), ["duplicate_line"]);
         // Editor and Terminal shortcuts never meet.
-        assert!(conflicts(command("terminal_copy").unwrap(), "ctrl-d", &s).is_empty());
+        assert!(conflicts(command("terminal_copy").unwrap(), mod_d, &s).is_empty());
         set_keys(&mut s, "duplicate_line", vec!["ctrl-alt-d".into()]);
         assert!(dup.is_changed(&s));
-        assert!(conflicts(search, "ctrl-d", &s).is_empty());
+        assert!(conflicts(search, mod_d, &s).is_empty());
         set_keys(&mut s, "duplicate_line", dup.default_keys());
         assert!(s.keymap.is_empty());
     }

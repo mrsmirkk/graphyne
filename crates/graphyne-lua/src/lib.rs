@@ -194,10 +194,68 @@ impl LuaDirs {
         let env_dir = |k: &str| std::env::var_os(k).filter(|d| !d.is_empty()).map(PathBuf::from);
         let config = env_dir("GRAPHYNE_CONFIG_DIR").unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".config").join("graphyne"));
         let plugins = env_dir("GRAPHYNE_PLUGINS_DIR").unwrap_or_else(|| {
-            std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("plugins"))).unwrap_or_else(|| config.join("plugins"))
+            let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+            // A macOS app bundle may run from a read-only copy (Gatekeeper's translocation):
+            // extensions live in the config folder, and the bundle's own are copied there.
+            if let Some(resources) = exe_dir.as_deref().and_then(bundle_resources) {
+                let plugins = config.join("plugins");
+                seed_plugins(&resources.join("plugins"), &plugins);
+                return plugins;
+            }
+            exe_dir.map(|d| d.join("plugins")).unwrap_or_else(|| config.join("plugins"))
         });
         Self { config, plugins }
     }
+}
+
+/// `Graphyne.app/Contents/Resources` when `exe_dir` is a bundle's `Contents/MacOS`.
+fn bundle_resources(exe_dir: &Path) -> Option<PathBuf> {
+    let contents = exe_dir.parent()?;
+    let is_bundle = exe_dir.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && contents.parent()?.extension().is_some_and(|e| e.eq_ignore_ascii_case("app"));
+    is_bundle.then(|| contents.join("Resources"))
+}
+
+/// Copies each extension of `bundled` into `plugins` unless one is there in the same or a
+/// newer version (updated from the gallery since). Also the folder's README.
+fn seed_plugins(bundled: &Path, plugins: &Path) {
+    let Ok(entries) = std::fs::read_dir(bundled) else { return };
+    let version = |dir: &Path| -> Option<Vec<u64>> {
+        let text = std::fs::read_to_string(dir.join("plugin.json")).ok()?;
+        let v = serde_json::from_str::<serde_json::Value>(&text).ok()?["version"].as_str()?.trim().to_string();
+        v.split(['.', '-', '+']).map(|p| p.parse().ok()).take_while(Option::is_some).collect()
+    };
+    for entry in entries.flatten() {
+        let (from, to) = (entry.path(), plugins.join(entry.file_name()));
+        if from.is_file() {
+            if !to.exists() {
+                let _ = std::fs::create_dir_all(plugins);
+                let _ = std::fs::copy(&from, &to);
+            }
+            continue;
+        }
+        let newer = match (version(&to), version(&from)) {
+            _ if !to.exists() => true,
+            (Some(here), Some(theirs)) => theirs > here,
+            _ => false,
+        };
+        if newer {
+            let _ = std::fs::remove_dir_all(&to);
+            if let Err(e) = copy_dir(&from, &to) {
+                log::warn!("copying extension {} into {}: {e}", from.display(), plugins.display());
+            }
+        }
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)?.flatten() {
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_type()?.is_dir() { copy_dir(&src, &dst)? } else { std::fs::copy(&src, &dst).map(drop)? }
+    }
+    Ok(())
 }
 
 /// Snapshot of the active editor, sent with every callback (`graphyne.buffer.*` reads it).
@@ -955,6 +1013,37 @@ fn color_table(t: Option<Table>, what: &str) -> mlua::Result<Vec<(String, u32)>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_macos_bundle_seeds_its_extensions_into_the_config_folder() {
+        let dir = std::env::temp_dir().join(format!("graphyne-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let exe_dir = dir.join("Graphyne.app").join("Contents").join("MacOS");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        let resources = bundle_resources(&exe_dir).unwrap();
+        assert_eq!(resources, dir.join("Graphyne.app").join("Contents").join("Resources"));
+        assert!(bundle_resources(&dir).is_none());
+
+        let (bundled, plugins) = (resources.join("plugins"), dir.join("config").join("plugins"));
+        let put = |root: &Path, id: &str, version: &str, body: &str| {
+            std::fs::create_dir_all(root.join(id).join("sub")).unwrap();
+            std::fs::write(root.join(id).join("plugin.json"), format!(r#"{{ "version": "{version}" }}"#)).unwrap();
+            std::fs::write(root.join(id).join("sub").join("init.lua"), body).unwrap();
+        };
+        put(&bundled, "fresh", "1.0.0", "bundled");
+        put(&bundled, "older", "1.2.0", "bundled");
+        put(&bundled, "newer", "2.0.0", "bundled");
+        std::fs::write(bundled.join("README.md"), "readme").unwrap();
+        put(&plugins, "older", "1.1.9", "user");
+        put(&plugins, "newer", "2.1.0", "user");
+        seed_plugins(&bundled, &plugins);
+        let body = |id: &str| std::fs::read_to_string(plugins.join(id).join("sub").join("init.lua")).unwrap();
+        assert_eq!(body("fresh"), "bundled");
+        assert_eq!(body("older"), "bundled");
+        assert_eq!(body("newer"), "user");
+        assert!(plugins.join("README.md").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn temp_config(init: &str, plugins: &[(&str, &str)]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("graphyne-lua-{}-{}", std::process::id(), next_id()));

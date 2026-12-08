@@ -46,6 +46,8 @@ fn platform() -> Option<(&'static str, &'static str)> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Some(("win32-x64", "f86710b01e755dd5d3d55c44441c7c0991dd47e515851c871801d6003f894d3d")),
         ("linux", "x86_64") => Some(("linux-x64", "46dd2b681e89c5de372302bfa4c0853a0d1f2885f7301b1ac0706efbce667067")),
+        ("macos", "aarch64") => Some(("darwin-arm64", "fdc8b1d14bcd553e97d6830af7a2ff35c777a84474b0543adbb0baf373ac4b47")),
+        ("macos", "x86_64") => Some(("darwin-x64", "f589df12a85ad9e166b6fed00b2531dbddfbd97e4f08e445ef74ac1d5a339497")),
         _ => None,
     }
 }

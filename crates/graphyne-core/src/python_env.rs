@@ -112,6 +112,16 @@ fn uv_package() -> Option<(&'static str, &'static str, &'static str)> {
             "uv-x86_64-unknown-linux-gnu",
             "a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5",
         )),
+        ("macos", "aarch64") => Some((
+            "uv-aarch64-apple-darwin.tar.gz",
+            "uv-aarch64-apple-darwin",
+            "5aeca67f2283f75235de40d0bd9c0a5bbc5fce23b6d48b3bf9fa1b2db08382ca",
+        )),
+        ("macos", "x86_64") => Some((
+            "uv-x86_64-apple-darwin.tar.gz",
+            "uv-x86_64-apple-darwin",
+            "617a3211261b0fc739562f0071aa34e9739797c510208ede8e2977c30903d041",
+        )),
         _ => None,
     }
 }

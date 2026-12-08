@@ -1,0 +1,51 @@
+# Builds the macOS release packages on demand: Actions → "macOS package" → Run workflow.
+# Graphyne.app for Apple Silicon (arm64) and Intel (x64), each zipped with its .sha256, kept
+# as the run's artifacts, to be attached to a release. Signed ad hoc only (no Developer ID).
+name: macOS package
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [linux-live]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Build and package (${{ matrix.arch }})
+    runs-on: macos-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            triple: aarch64-apple-darwin
+          - arch: x64
+            triple: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.triple }}
+
+      # rsvg-convert draws the app icon from its SVG.
+      - name: librsvg
+        run: brew install librsvg
+
+      - name: Package
+        run: bash packaging/package-macos.sh ${{ matrix.arch }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graphyne-macos-${{ matrix.arch }}
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          retention-days: 30
