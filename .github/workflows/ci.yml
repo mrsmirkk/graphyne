@@ -37,7 +37,7 @@ jobs:
       # Settings, Plugins, the session coming back. Screenshots: the "windows-smoke" artifact.
       - name: Smoke test on the runner's desktop
         shell: pwsh
-        run: ./.github/scripts/windows-release-smoke.ps1 -Exe target\debug\graphyne.exe -Out smoke
+        run: ./.github/scripts/windows-release-smoke.ps1 -Build target\debug\graphyne.exe -Out smoke
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -6,7 +6,7 @@
 # Graphyne exits early or a step's check doesn't hold.
 #   windows-release-smoke.ps1 -Tag v0.1.0-alpha.22 -Out smoke
 #   windows-release-smoke.ps1 -Exe target\debug\graphyne.exe -Out smoke   (a build, no download)
-param([string]$Tag = "", [string]$Out = "smoke", [string]$Exe = "")
+param([string]$Tag = "", [string]$Out = "smoke", [string]$Build = "")
 $ErrorActionPreference = "Stop"
 $repo = "mrsmirkk/graphyne"
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -23,8 +23,8 @@ function Report([string]$step, [bool]$ok, [string]$note = "") {
 }
 
 # ---------------------------------------------------------------- the package
-if ($Exe) {
-    $exe = Get-Item $Exe
+if ($Build) {
+    $exe = Get-Item $Build
     $version = "build"
 } else {
 if (-not $Tag) { $Tag = (gh api "repos/$repo/releases?per_page=1" --jq ".[0].tag_name") }
