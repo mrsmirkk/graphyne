@@ -21,6 +21,15 @@ pub struct Resolved {
     pub launch: Value,
 }
 
+impl Resolved {
+    /// The adapter starts the program as soon as `launch` arrives and says `initialized`
+    /// before it (GDB): breakpoints go first, then `launch`, then `configurationDone`.
+    /// Others wait for `configurationDone` and some say `initialized` only after `launch`.
+    pub fn launch_after_breakpoints(&self) -> bool {
+        self.name == "gdb"
+    }
+}
+
 /// Locate an executable on PATH (Windows extensions honoured).
 pub fn which(program: &str) -> Option<PathBuf> {
     let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };

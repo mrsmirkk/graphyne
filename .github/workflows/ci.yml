@@ -92,7 +92,7 @@ jobs:
       - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gdb php-cli php-xdebug ruby ruby-dev
+          sudo apt-get install -y --no-install-recommends gdb php-cli php-xdebug ruby ruby-dev strace
 
       - uses: actions/setup-node@v4
         with:

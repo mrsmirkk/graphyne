@@ -96,6 +96,9 @@ pub struct Session {
     /// Counts stops: a stack asked for at an earlier stop is dropped when it arrives late
     /// (Dart stops at the isolate's start, then at the breakpoint, in quick succession).
     stops: u64,
+    /// `launch`, held back until the breakpoints are set
+    /// ([`adapters::Resolved::launch_after_breakpoints`]).
+    deferred_launch: Option<serde_json::Value>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -378,6 +381,7 @@ impl Debugger {
             frames: Vec::new(),
             selected_frame: 0,
             stops: 0,
+            deferred_launch: None,
             scopes: Vec::new(),
             children: HashMap::new(),
             expanded: HashSet::new(),
@@ -445,11 +449,13 @@ impl Debugger {
                 }
             };
             let events = client.events();
-            let launch = client.request("launch", resolved.launch.clone());
+            let deferred = resolved.launch_after_breakpoints();
+            let launch = (!deferred).then(|| client.request("launch", resolved.launch.clone()));
             let ok = this
                 .update(cx, |d, cx| {
                     let Some(s) = d.session.as_mut() else { return false };
                     s.client = Some(client.clone());
+                    s.deferred_launch = deferred.then(|| resolved.launch.clone());
                     s.adapter = resolved.name.to_string();
                     s.status = Status::Starting(format!("Launching with {}…", resolved.name));
                     let pump = cx.spawn(async move |this, cx| {
@@ -467,7 +473,10 @@ impl Debugger {
             if !ok {
                 return;
             }
-            if let Err(err) = launch.await {
+            if let Some(Err(err)) = match launch {
+                Some(launch) => Some(launch.await),
+                None => None,
+            } {
                 this.update(cx, |d, cx| d.fail(format!("{err:#}"), cx)).ok();
             }
         });
@@ -575,7 +584,8 @@ impl Debugger {
             DapEvent::RunInTerminal { request_seq, title: _, cwd, args, env } => {
                 if let Some(s) = self.session.as_mut() {
                     let tab = format!("Debug: {}", s.title);
-                    let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| s.file.parent().map(Path::to_path_buf).unwrap_or_else(|| self.root.clone()));
+                    // CodeLLDB sends "" for "wherever".
+                    let cwd = cwd.filter(|c| !c.is_empty()).map(PathBuf::from).unwrap_or_else(|| s.file.parent().map(Path::to_path_buf).unwrap_or_else(|| self.root.clone()));
                     s.console.push(("system".into(), format!("Program input / output: terminal tab \"{tab}\"\n")));
                     if let Some(client) = s.client.clone() {
                         client.respond(request_seq, "runInTerminal", true, json!({}));
@@ -596,13 +606,23 @@ impl Debugger {
             .map(|(p, specs)| client.request("setBreakpoints", json!({ "source": { "path": p }, "breakpoints": model::source_breakpoints(&specs) })))
             .collect();
         let exc = client.request("setExceptionBreakpoints", json!({ "filters": [] }));
+        // Sent after the breakpoints: the adapter answers requests in order.
+        let launch = self.session.as_mut().and_then(|s| s.deferred_launch.take()).map(|args| client.request("launch", args));
         let done_client = client.clone();
-        cx.background_spawn(async move {
+        cx.spawn(async move |this, cx| {
             for r in reqs {
                 let _ = r.await;
             }
             let _ = exc.await;
-            let _ = done_client.request("configurationDone", json!({})).await;
+            let done = done_client.request("configurationDone", json!({}));
+            if let Some(Err(err)) = match launch {
+                Some(launch) => Some(launch.await),
+                None => None,
+            } {
+                this.update(cx, |d, cx| d.fail(format!("{err:#}"), cx)).ok();
+                return;
+            }
+            let _ = done.await;
         })
         .detach();
         if let Some(s) = self.session.as_mut() {

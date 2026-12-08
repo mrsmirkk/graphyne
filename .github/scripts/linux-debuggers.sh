@@ -81,6 +81,17 @@ while IFS='|' read -r lang file line tools; do
       echo "----- adapters folder -----"
       find "$GRAPHYNE_STATE_DIR/adapters" -maxdepth 4 \( -path '*/node_modules' -prune -o -print \) | sed "s|$GRAPHYNE_STATE_DIR/||" | head -n 60
     fi
+    # TEMPORARY: what lua-debug does with an initialize request.
+    if [ "$lang" = lua ] && command -v strace >/dev/null; then
+      echo "----- lua-debug under strace -----"
+      body='{"seq":1,"type":"request","command":"initialize","arguments":{"adapterID":"lua"}}'
+      ld="$GRAPHYNE_STATE_DIR/adapters/lua-debug-2.3.0/extension"
+      ls -la "$ld/bin" | head -n 20
+      printf 'Content-Length: %d\r\n\r\n%s' "${#body}" "$body" >"$work/init.msg"
+      (sleep 8; cat /dev/null) | cat "$work/init.msg" - | strace -f -s 160 -e trace=execve,openat,read,write,connect,exit_group -o "$work/logs/lua-strace.log" timeout 10 "$ld/bin/lua-debug"
+      echo "exit $?"
+      grep -vE 'ENOENT|O_CLOEXEC, 0\) = [0-9]+$' "$work/logs/lua-strace.log" | tail -n 60 | cut -c1-300
+    fi
     echo "-----"
   fi
 done <<<"$cases"

@@ -155,8 +155,11 @@ fn check(a: &[String], children: &mut Vec<Child>) -> anyhow::Result<()> {
     let client = DapClient::spawn(r.name, &r.program, &r.args, &r.env, &r.cwd, r.transport.clone())?;
     wait(client.clone().initialize(r.adapter_id), ANSWER)?;
     let events = client.events();
-    let launch = client.request("launch", r.launch.clone());
-    let launch = std::thread::spawn(move || wait(launch, Duration::from_secs(300)).map(|_| ()));
+    let start_launch = |client: &Arc<DapClient>| {
+        let launch = client.request("launch", r.launch.clone());
+        std::thread::spawn(move || wait(launch, Duration::from_secs(300)).map(|_| ()))
+    };
+    let mut launch = (!r.launch_after_breakpoints()).then(|| start_launch(&client));
 
     let mut stops = 0;
     let mut checked_var = false;
@@ -172,6 +175,9 @@ fn check(a: &[String], children: &mut Vec<Child>) -> anyhow::Result<()> {
             DapEvent::Initialized => {
                 let b = wait(client.request("setBreakpoints", json!({ "source": { "path": file }, "breakpoints": model::source_breakpoints(&[model::BreakpointSpec::at(line - 1)]) })), ANSWER)?;
                 eprintln!("· breakpoints {}", b["breakpoints"]);
+                if launch.is_none() {
+                    launch = Some(start_launch(&client));
+                }
                 // As in the IDE: an error here doesn't end the session.
                 for (command, args) in [("setExceptionBreakpoints", json!({ "filters": [] })), ("configurationDone", json!({}))] {
                     if let Err(e) = wait(client.request(command, args), ANSWER) {
@@ -180,7 +186,7 @@ fn check(a: &[String], children: &mut Vec<Child>) -> anyhow::Result<()> {
                 }
             }
             DapEvent::RunInTerminal { request_seq, cwd, args, env, .. } => {
-                let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| r.cwd.clone());
+                let cwd = cwd.filter(|c| !c.is_empty()).map(PathBuf::from).unwrap_or_else(|| r.cwd.clone());
                 children.push(run_program(&args, &cwd, &env, &output)?);
                 client.respond(request_seq, "runInTerminal", true, json!({}));
             }
@@ -220,7 +226,11 @@ fn check(a: &[String], children: &mut Vec<Child>) -> anyhow::Result<()> {
                         checked_var = true;
                         wait(client.request("next", json!({ "threadId": tid })), ANSWER)?;
                     }
-                    2 => {
+                    // Dart stops again on the same line (its print and the interpolation).
+                    2..=3 if at == line => {
+                        wait(client.request("next", json!({ "threadId": tid })), ANSWER)?;
+                    }
+                    2..=4 => {
                         stepped_to = Some(at);
                         anyhow::ensure!(at != line && top.path.as_deref().is_some_and(|p| same_file(p, &file)), "a step from line {line} stopped at {:?}:{at}", top.path);
                         wait(client.request("continue", json!({ "threadId": tid })), ANSWER)?;
@@ -242,7 +252,7 @@ fn check(a: &[String], children: &mut Vec<Child>) -> anyhow::Result<()> {
             DapEvent::Continued { .. } | DapEvent::Thread { .. } | DapEvent::Breakpoint { .. } => {}
         }
     }
-    if let Ok(Err(e)) = launch.join() {
+    if let Some(Ok(Err(e))) = launch.map(|l| l.join()) {
         eprintln!("· launch: {e:#}");
     }
     let _ = wait(client.request("disconnect", json!({ "terminateDebuggee": true })), Duration::from_secs(5));
