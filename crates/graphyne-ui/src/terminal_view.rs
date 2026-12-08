@@ -12,7 +12,7 @@ use gpui::prelude::*;
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, FontStyle, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    ScrollWheelEvent, SharedString, Subscription, Task, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window, canvas,
+    ScrollWheelEvent, SharedString, Subscription, Task, TextRun, UTF16Selection, UnderlineStyle, Window, canvas,
     div, fill, point, px, rgb, size,
 };
 use graphyne_terminal::{KeyInput, SelectionKind, SpawnOptions, TerminalSnapshot, TerminalState, key_to_bytes};
@@ -151,10 +151,6 @@ impl TerminalView {
         self.state.as_ref().is_some_and(|s| s.has_exited())
     }
 
-    pub fn title(&self) -> Option<String> {
-        self.state.as_ref().and_then(|s| s.title())
-    }
-
     fn cell_at(&self, position: Point<Pixels>) -> Option<(usize, usize)> {
         let l = self.layout?;
         let x = (position.x - l.origin.x).max(px(0.));
@@ -169,7 +165,8 @@ impl TerminalView {
             return;
         }
         // Windows-terminal conventions: Ctrl+C copies when there is a selection, Ctrl+V pastes.
-        if k.modifiers.control && !k.modifiers.shift && !k.modifiers.alt {
+        // Not on macOS, where Cmd+C / Cmd+V do that and Ctrl+C always goes to the program.
+        if !cfg!(target_os = "macos") && k.modifiers.control && !k.modifiers.shift && !k.modifiers.alt {
             if k.key == "c" {
                 if let Some(text) = state.selection_text().filter(|t| !t.is_empty()) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -611,14 +608,6 @@ impl TerminalPanel {
         self.http = Some(http);
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.tabs.is_empty()
-    }
-
-    pub fn active_view(&self) -> Option<Entity<TerminalView>> {
-        self.tabs.get(self.active).map(|t| t.view.clone())
-    }
-
     fn add_tab(&mut self, title: SharedString, is_run: bool, cwd: PathBuf, cx: &mut Context<Self>) -> Entity<TerminalView> {
         // Run tabs get commands in PowerShell syntax: they use that shell, not the user's.
         let command = is_run.then(graphyne_terminal::run_shell);
@@ -945,7 +934,6 @@ impl Render for TerminalPanel {
 pub struct DetachedTerminal {
     pub panel: Entity<TerminalPanel>,
     pub title: SharedString,
-    pub workspace: WeakEntity<crate::workspace::Workspace>,
 }
 
 impl Render for DetachedTerminal {

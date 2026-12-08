@@ -177,10 +177,6 @@ impl DataGrid {
         self.set_result(ResultSet::default(), cx);
     }
 
-    pub fn row_count(&self) -> usize {
-        self.rows.len()
-    }
-
     pub fn has_columns(&self) -> bool {
         !self.columns.is_empty()
     }

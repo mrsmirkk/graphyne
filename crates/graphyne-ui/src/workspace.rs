@@ -1192,7 +1192,7 @@ impl Workspace {
         .detach();
         let handle = self.window_handle;
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { graphyne_core::python_env::ensure(&root, |step| drop(tx.send(step))) }).await;
+            let result = cx.background_spawn(async move { graphyne_core::python_env::ensure(&root, |step| { let _ = tx.send(step); }) }).await;
             cx.update(|cx| {
                 handle
                     .update(cx, |_, window, cx| {
@@ -1416,7 +1416,7 @@ impl Workspace {
         .detach();
         let handle = self.window_handle;
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { graphyne_core::python_env::create_venv(&root, &base, |s| drop(tx.send(s))) }).await;
+            let result = cx.background_spawn(async move { graphyne_core::python_env::create_venv(&root, &base, |s| { let _ = tx.send(s); }) }).await;
             cx.update(|cx| {
                 handle
                     .update(cx, |_, window, cx| {
@@ -1681,7 +1681,7 @@ impl Workspace {
         self.show_steps(rx, cx);
         let handle = self.window_handle;
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { graphyne_core::python_env::install_requirements(&root, |s| drop(tx.send(s))) }).await;
+            let result = cx.background_spawn(async move { graphyne_core::python_env::install_requirements(&root, |s| { let _ = tx.send(s); }) }).await;
             cx.update(|cx| {
                 handle
                     .update(cx, |_, window, cx| {
@@ -1775,7 +1775,7 @@ impl Workspace {
         let (tx, rx) = flume::unbounded::<graphyne_core::python_env::Step>();
         self.show_steps(rx, cx);
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { graphyne_core::python_env::install_python(version, &|s| drop(tx.send(s))) }).await;
+            let result = cx.background_spawn(async move { graphyne_core::python_env::install_python(version, &|s| { let _ = tx.send(s); }) }).await;
             this.update(cx, |this, cx| {
                 this.pip_status = None;
                 match result {
@@ -3378,7 +3378,7 @@ impl Workspace {
                 .ok();
                 true
             });
-            let view = cx.new(|_| DetachedTerminal { panel: panel.clone(), title: title.clone(), workspace: weak.clone() });
+            let view = cx.new(|_| DetachedTerminal { panel: panel.clone(), title: title.clone() });
             panel.read(cx).focus_active(window, cx);
             view
         });

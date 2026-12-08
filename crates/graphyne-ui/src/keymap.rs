@@ -30,6 +30,11 @@ macro_rules! cmd {
 /// Ctrl+Q as in JetBrains IDEs; on macOS Cmd+Q quits, so F1 (as in IntelliJ for macOS).
 const QUICK_DOCUMENTATION: &str = if cfg!(target_os = "macos") { "f1" } else { "mod-q" };
 
+/// The terminal's clipboard: Ctrl+Shift+C / V as in Linux terminals (Ctrl+C is the program's);
+/// on macOS Cmd+C / V, as in Terminal.app, which no program sees.
+const TERMINAL_COPY: &str = if cfg!(target_os = "macos") { "cmd-c" } else { "mod-shift-c" };
+const TERMINAL_PASTE: &str = if cfg!(target_os = "macos") { "cmd-v" } else { "mod-shift-v" };
+
 pub static GROUPS: &[&str] = &["General", "Files and tabs", "Panels", "Run and debug", "Editor", "Git", "Terminal", "Database"];
 
 pub static COMMANDS: &[Command] = &[
@@ -117,8 +122,8 @@ pub static COMMANDS: &[Command] = &[
     cmd!("git_blame", "Annotate with Git Blame", "Git", "Editor", [], editor::ToggleBlame),
     cmd!("git_file_history", "History of This File (Git)", "Git", "Workspace", [], actions::GitFileHistory),
     cmd!("git_lines_history", "History of the Selected Lines (Git)", "Git", "Workspace", ["alt-shift-h"], actions::GitLinesHistory),
-    cmd!("terminal_copy", "Copy", "Terminal", "Terminal", ["mod-shift-c"], terminal::Copy),
-    cmd!("terminal_paste", "Paste", "Terminal", "Terminal", ["mod-shift-v", "shift-insert"], terminal::Paste),
+    cmd!("terminal_copy", "Copy", "Terminal", "Terminal", [TERMINAL_COPY], terminal::Copy),
+    cmd!("terminal_paste", "Paste", "Terminal", "Terminal", [TERMINAL_PASTE, "shift-insert"], terminal::Paste),
     cmd!("sql_run", "Run Statement in SQL Console", "Database", "DbConsole", ["mod-enter"], crate::database::RunStatement),
 ];
 

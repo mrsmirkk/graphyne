@@ -1,6 +1,6 @@
 //! Graphyne Dark / Graphyne Light palettes, extension themes, fonts and metrics.
 
-use gpui::{Hsla, Pixels, Rgba, px, rgb, rgba};
+use gpui::{Hsla, Pixels, px, rgb};
 use graphyne_syntax::HighlightKind;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -273,10 +273,6 @@ pub fn color(hex: u32) -> Hsla {
 pub fn color_a(hex: u32, alpha: f32) -> Hsla {
     let c: Hsla = rgb(themed(hex)).into();
     c.opacity(alpha)
-}
-
-pub fn rgba_u32(hex_rgba: u32) -> Rgba {
-    rgba(hex_rgba)
 }
 
 /// Syntax colours (Graphyne Dark pastel accents unless the theme sets them).
