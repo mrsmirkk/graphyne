@@ -80,3 +80,55 @@ jobs:
           name: linux-smoke
           path: smoke/
           retention-days: 7
+
+  linux-debuggers:
+    name: Linux — debuggers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # GDB with DAP (C, C++), Xdebug (PHP), Ruby with its debug gem.
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gdb php-cli php-xdebug ruby ruby-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: dart-lang/setup-dart@v1
+
+      - uses: VirtusLab/scala-cli-setup@v1
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build dap_check
+        run: cargo build --locked -p graphyne-dap --example dap_check
+
+      - name: Debug a program in every language
+        run: bash .github/scripts/linux-debuggers.sh target/debug/examples/dap_check .github/debug-fixtures
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-debuggers
+          path: debuggers/
+          retention-days: 7
