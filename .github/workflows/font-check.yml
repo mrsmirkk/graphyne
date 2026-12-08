@@ -1,0 +1,15 @@
+# Temporary: SHA-256 of the font packages as a GitHub runner downloads them.
+name: Font check
+
+on:
+  push:
+    branches: [linux-live]
+
+jobs:
+  sha:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          curl -fsSL -o jb.zip https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip
+          curl -fsSL -o inter.zip https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
+          sha256sum jb.zip inter.zip

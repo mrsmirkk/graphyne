@@ -5,7 +5,7 @@
 # Plugins, quitting and the session coming back. Results go to <out-dir>; the run fails when
 # Graphyne exits early or a step's check doesn't hold.
 #   windows-release-smoke.ps1 -Tag v0.1.0-alpha.22 -Out smoke
-#   windows-release-smoke.ps1 -Exe target\debug\graphyne.exe -Out smoke   (a build, no download)
+#   windows-release-smoke.ps1 -Build target\debug\graphyne.exe -Out smoke   (a build, no download)
 param([string]$Tag = "", [string]$Out = "smoke", [string]$Build = "")
 $ErrorActionPreference = "Stop"
 $repo = "mrsmirkk/graphyne"
