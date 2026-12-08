@@ -517,8 +517,8 @@ passwords in the Keychain. Updates work as on Windows: **Update** swaps the whol
 `Graphyne.app` for the new one (Graphyne must be able to write where the app is, e.g.
 Applications). macOS 11 or newer.
 
-**Requirements:** Windows 10 or 11 (x64) with a DirectX 11 GPU. JetBrains Mono and Inter fonts are
-used when installed (otherwise Cascadia Mono / Segoe UI). For language features, run and debug,
+**Requirements:** Windows 10 or 11 (x64) with a DirectX 11 GPU. JetBrains Mono and Inter are built
+in, so nothing needs to be installed for them. For language features, run and debug,
 install the toolchains you use (Python, Rust, Node.js, …) and their language servers — Graphyne
 tells you when something is missing.
 
@@ -691,7 +691,7 @@ Actions builds both.
 | [`third_party/gpui`](third_party/gpui) | GPUI 0.2.2 with a few Windows and Linux fixes ([what changed](third_party/gpui/GRAPHYNE-CHANGES.md)). |
 | [`third_party/xattr`](third_party/xattr) | xattr 0.2.3 (needed by GPUI on Linux), fixed to build with today's libc ([what changed](third_party/xattr/GRAPHYNE-CHANGES.md)). |
 | [`extensions`](extensions) | Example extensions (Nord theme, Zig language). |
-| [`assets`](assets) | App icon and UI / file icons. |
+| [`assets`](assets) | App icon, UI / file icons and the built-in fonts. |
 | [`packaging`](packaging) | Release scripts (Windows zip, Linux tar.gz, macOS app) and the user guide shipped in them. |
 
 ## License
@@ -700,7 +700,8 @@ Graphyne is released under the [MIT License](LICENSE).
 
 It bundles third-party components under their own licenses: **GPUI** (Apache-2.0, © Zed
 Industries, vendored with small changes), **Lucide** icons (ISC), **Material Icon Theme** file icons
-(MIT), and many Rust crates — the release zip lists them all in `THIRD-PARTY-NOTICES.md`.
+(MIT), **JetBrains Mono** and **Inter** fonts (SIL OFL 1.1), and many Rust crates — the release
+zip lists them all in `THIRD-PARTY-NOTICES.md`.
 
 Graphyne is an independent project. It is not affiliated with or endorsed by JetBrains or Zed
 Industries; "Fleet" is a trademark of JetBrains s.r.o.

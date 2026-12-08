@@ -56,5 +56,6 @@ else
 fi
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
 grep -h "first frame drawn" "$out"/*.log || { echo "no 'first frame drawn' in the logs"; status=1; }
+grep -h "fonts: interface Inter, code JetBrains Mono" "$out/welcome.log" || { echo "bundled fonts not used:"; grep -h "fonts:" "$out"/*.log; status=1; }
 ls "$out"/*.png >/dev/null 2>&1 || status=1
 exit $status

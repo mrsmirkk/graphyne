@@ -61,6 +61,16 @@ $notices.Add('```')
 $notices.Add((Get-Content (Join-Path $root "assets\file-icons\LICENSE") -Raw -Encoding UTF8).Trim())
 $notices.Add('```')
 $notices.Add("")
+$notices.Add("## Fonts: JetBrains Mono 2.304 and Inter 4.1 (SIL OFL 1.1)")
+$notices.Add("")
+$notices.Add("Built into the program (https://github.com/JetBrains/JetBrainsMono, https://github.com/rsms/inter).")
+$notices.Add("")
+foreach ($ofl in "JetBrainsMono-OFL.txt", "Inter-OFL.txt") {
+    $notices.Add('```')
+    $notices.Add((Get-Content (Join-Path $root "assetsonts\$ofl") -Raw -Encoding UTF8).Trim())
+    $notices.Add('```')
+    $notices.Add("")
+}
 $notices.Add("## SQLite (public domain)")
 $notices.Add("")
 $notices.Add("The SQLite engine (https://sqlite.org, public domain) is compiled in through the rusqlite and")

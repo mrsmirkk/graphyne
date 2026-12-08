@@ -83,7 +83,7 @@ CI собирает её, прогоняет тесты, отлаживает п
   вместо 0,45 с, а дискретная видеокарта не просыпается. Чтобы рисовать дискретной, выберите
   «Высокая производительность» для `graphyne.exe` в Параметрах Windows → Дисплей → Графика или
   задайте `GRAPHYNE_GPU=high`.
-- Шрифты **JetBrains Mono** и **Inter** (если их нет — используются Cascadia Mono / Segoe UI).
+- Шрифты **JetBrains Mono** и **Inter** встроены в программу — устанавливать их не нужно.
 - **Подсветка ошибок, автодополнение, документация** — нужен языковой сервер в `PATH`:
   `rust-analyzer`, `pyright-langserver` (или `basedpyright`, `pylsp`), `gopls`, `clangd`,
   `vtsls` / `typescript-language-server`, `lua-language-server` и т.д. Без сервера работают

@@ -51,4 +51,6 @@ if alive $pid project; then
     shot editor
 fi
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
+# The fonts that ship inside Graphyne are the ones used.
+grep -h "fonts: interface Inter, code JetBrains Mono" "$out/welcome.log" || { echo "bundled fonts not used:"; grep -h "fonts:" "$out"/*.log; exit 1; }
 ls "$out"/*.png >/dev/null 2>&1

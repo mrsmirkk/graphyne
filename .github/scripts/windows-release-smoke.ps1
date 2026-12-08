@@ -174,6 +174,10 @@ if (Alive $p "Session restored") {
     Stop-Process -Id $p.Id -Force
 }
 
+# The fonts that ship inside Graphyne are the ones used (the runner has neither installed).
+$fonts = Select-String -Path "$Out\welcome.log" -Pattern "fonts: interface" -SimpleMatch | Select-Object -First 1
+Report "Bundled fonts used (Inter, JetBrains Mono)" ($fonts -and $fonts.Line -match "interface Inter, code JetBrains Mono") "$(if ($fonts) { $fonts.Line.Trim() } else { 'no fonts line' })"
+
 # Errors and panics in the logs.
 $bad = Get-ChildItem "$Out\*.log" | Select-String -Pattern "panicked|\bERROR\b" | ForEach-Object { "$($_.Filename): $($_.Line)" }
 Report "No panics or errors in the logs" (-not $bad) "$(@($bad).Count) lines"

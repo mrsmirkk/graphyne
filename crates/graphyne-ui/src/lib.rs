@@ -109,8 +109,16 @@ pub fn run() {
     mark("platform init");
     app.run(move |cx: &mut App| {
         mark("run callback");
+        // Before the enumeration, so JetBrains Mono and Inter are there even when the
+        // computer has neither; a failure only means the fallbacks are used.
+        if let Err(e) = cx.text_system().add_fonts(assets::fonts()) {
+            log::error!("bundled fonts: {e:#}");
+        }
+        mark("bundled fonts");
         theme::init_fonts(&cx.text_system().all_font_names());
         mark("font enumeration");
+        let fonts = theme::fonts();
+        log::info!("fonts: interface {}, code {}", fonts.ui, fonts.code);
         app_settings::init(cx);
         actions::bind_keys(cx);
         // LuaJIT plugins: the VM loads init.lua on its own thread.

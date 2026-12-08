@@ -1,4 +1,4 @@
-//! Embedded assets (icons). Everything is compiled into the binary: zero disk I/O at boot.
+//! Embedded assets (icons, fonts). Everything is compiled into the binary: zero disk I/O at boot.
 
 use anyhow::Result;
 use gpui::{AssetSource, SharedString};
@@ -22,6 +22,25 @@ static ICONS: &[(&str, &[u8])] = icons![
     "file-plus", "folder-plus", "pencil", "trash", "copy", "folder-open", "menu", "table", "eye", "key",
     "arrow-down", "arrow-up", "flask", "archive", "git-compare", "tag", "globe",
 ];
+
+/// Fonts that ship inside the binary, so the editor and the interface look the same on a
+/// computer without them: JetBrains Mono 2.304 and Inter 4.1 (both SIL OFL 1.1, licences in
+/// `assets/fonts`). Only the weights the interface uses.
+macro_rules! fonts {
+    ($($name:literal),* $(,)?) => {
+        &[$(include_bytes!(concat!("../../../assets/fonts/", $name, ".ttf")) as &[u8],)*]
+    };
+}
+
+static FONTS: &[&[u8]] = fonts![
+    "JetBrainsMono-Regular", "JetBrainsMono-Bold", "JetBrainsMono-Italic", "JetBrainsMono-BoldItalic",
+    "Inter-Regular", "Inter-Medium", "Inter-SemiBold", "Inter-Bold",
+];
+
+/// The bundled fonts, for `TextSystem::add_fonts`.
+pub fn fonts() -> Vec<Cow<'static, [u8]>> {
+    FONTS.iter().map(|f| Cow::Borrowed(*f)).collect()
+}
 
 pub struct Assets;
 

@@ -58,6 +58,18 @@ notices="$out/THIRD-PARTY-NOTICES.md"
     cat assets/file-icons/LICENSE
     echo '```'
     echo
+    echo "## Fonts: JetBrains Mono 2.304 and Inter 4.1 (SIL OFL 1.1)"
+    echo
+    echo "Built into the program (https://github.com/JetBrains/JetBrainsMono, https://github.com/rsms/inter)."
+    echo
+    echo '```'
+    cat assets/fonts/JetBrainsMono-OFL.txt
+    echo '```'
+    echo
+    echo '```'
+    cat assets/fonts/Inter-OFL.txt
+    echo '```'
+    echo
     echo "## SQLite (public domain)"
     echo
     echo "The SQLite engine (https://sqlite.org, public domain) is compiled in through the rusqlite and"
