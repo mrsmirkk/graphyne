@@ -190,9 +190,9 @@ fn check(a: &[String], children: &mut Vec<Child>) -> anyhow::Result<()> {
                 children.push(run_program(&args, &cwd, &env, &output)?);
                 client.respond(request_seq, "runInTerminal", true, json!({}));
             }
-            DapEvent::Stopped { reason, thread_id, .. } if reason == "entry" && stops == 0 => {
-                // Dart pauses each isolate at its start and resumes it itself.
-                eprintln!("· stopped (entry) on thread {thread_id:?}: left to the adapter");
+            DapEvent::Stopped { reason, thread_id, .. } if (reason == "entry" && stops == 0) || reason == "exit" => {
+                // Dart pauses each isolate at its start and end and resumes it itself.
+                eprintln!("· stopped ({reason}) on thread {thread_id:?}: left to the adapter");
             }
             DapEvent::Stopped { reason, thread_id, .. } => {
                 stops += 1;

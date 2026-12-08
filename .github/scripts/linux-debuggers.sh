@@ -88,9 +88,13 @@ while IFS='|' read -r lang file line tools; do
       ld="$GRAPHYNE_STATE_DIR/adapters/lua-debug-2.3.0/extension"
       ls -la "$ld/bin" | head -n 20
       printf 'Content-Length: %d\r\n\r\n%s' "${#body}" "$body" >"$work/init.msg"
-      (sleep 8; cat /dev/null) | cat "$work/init.msg" - | strace -f -s 160 -e trace=execve,openat,read,write,connect,exit_group -o "$work/logs/lua-strace.log" timeout 10 "$ld/bin/lua-debug"
+      (sleep 8; cat /dev/null) | cat "$work/init.msg" - | strace -f -s 120 -e 'trace=!openat,mmap,mprotect,munmap,brk,newfstatat,fstat,lseek,close' -o "$work/logs/lua-strace.log" timeout 10 "$ld/bin/lua-debug"
       echo "exit $?"
-      grep -vE 'ENOENT|O_CLOEXEC, 0\) = [0-9]+$' "$work/logs/lua-strace.log" | tail -n 60 | cut -c1-300
+      head -c 3000 "$work/logs/lua-strace.log" | tail -n 25 | cut -c1-250
+      echo "..."
+      tail -n 50 "$work/logs/lua-strace.log" | cut -c1-250
+      echo "----- lua-debug client.log -----"
+      cat "$ld/client.log" 2>/dev/null | tail -n 30
     fi
     echo "-----"
   fi
