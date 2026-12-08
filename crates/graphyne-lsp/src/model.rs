@@ -302,7 +302,8 @@ pub struct Completion {
 }
 
 pub fn parse_completion_item(v: &Value, defaults: &Value) -> Option<Completion> {
-    let label = v["label"].as_str()?.to_string();
+    // taplo sends an item with an empty label among a table's keys: nothing to show or pick.
+    let label = v["label"].as_str().filter(|l| !l.trim().is_empty())?.to_string();
     let format = v["insertTextFormat"].as_u64().or_else(|| defaults["insertTextFormat"].as_u64()).unwrap_or(1);
     let (insert_text, edit_range) = match &v["textEdit"] {
         Value::Object(te) => {
@@ -372,6 +373,12 @@ pub fn kind_badge(kind: u8) -> (&'static str, u32) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn items_without_a_label_are_dropped() {
+        let (_, items) = parse_completions(&json!([{ "label": "" }, { "label": "name" }]));
+        assert_eq!(items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["name"]);
+    }
 
     #[test]
     fn a_hover_of_null_is_no_hover() {
