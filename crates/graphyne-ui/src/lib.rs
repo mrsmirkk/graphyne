@@ -116,6 +116,9 @@ pub fn run() {
         // LuaJIT plugins: the VM loads init.lua on its own thread.
         lua_bridge::init(cx);
         cx.on_action(|_: &actions::Quit, cx| quit_app(cx));
+        if cfg!(target_os = "macos") {
+            set_app_menu(cx);
+        }
         cx.on_action(|_: &actions::CheckForUpdates, cx| updater::check_now(cx));
         updater::init(cx);
         gallery::init(cx);
@@ -202,6 +205,30 @@ pub(crate) fn project_closed(state: ProjectState, cx: &mut App) {
     if projects <= 1 {
         welcome::open_welcome(cx);
     }
+}
+
+/// macOS's application menu (the one named after the app): Settings, Services, hiding, Quit.
+/// Everything else is in the window's own menus, as on Windows and Linux.
+fn set_app_menu(cx: &mut App) {
+    use gpui::{Menu, MenuItem, SystemMenuType};
+    cx.on_action(|_: &actions::HideApp, cx| cx.hide());
+    cx.on_action(|_: &actions::HideOtherApps, cx| cx.hide_other_apps());
+    cx.on_action(|_: &actions::ShowAllApps, cx| cx.unhide_other_apps());
+    cx.set_menus(vec![Menu {
+        name: "Graphyne".into(),
+        items: vec![
+            MenuItem::action("Settings…", actions::OpenSettings),
+            MenuItem::action("Check for Updates…", actions::CheckForUpdates),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Hide Graphyne", actions::HideApp),
+            MenuItem::action("Hide Others", actions::HideOtherApps),
+            MenuItem::action("Show All", actions::ShowAllApps),
+            MenuItem::separator(),
+            MenuItem::action("Quit Graphyne", actions::Quit),
+        ],
+    }]);
 }
 
 /// Quit (Ctrl+Q / Exit): remember every open project's layout, then quit. The session

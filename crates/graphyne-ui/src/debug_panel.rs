@@ -39,7 +39,7 @@ impl DebugPanel {
         Self { debugger, eval, console_scroll: ScrollHandle::new(), last_console_len: 0, _subs: subs }
     }
 
-    fn tool(&self, id: &'static str, ic: Icon, tip: &'static str, key: Option<&'static str>, enabled: bool, tint: u32, f: fn(&mut Debugger, &mut Context<Debugger>), _cx: &mut Context<Self>) -> impl IntoElement {
+    fn tool(&self, id: &'static str, ic: Icon, tip: &'static str, command: Option<&'static str>, enabled: bool, tint: u32, f: fn(&mut Debugger, &mut Context<Debugger>), _cx: &mut Context<Self>) -> impl IntoElement {
         let debugger = self.debugger.clone();
         div()
             .id(id)
@@ -50,7 +50,10 @@ impl DebugPanel {
             .size(px(26.))
             .rounded(px(6.))
             .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(color(c::HOVER))).on_click(move |_, _, cx| debugger.update(cx, |d, cx| f(d, cx))))
-            .tooltip(tooltip(tip, key))
+            .tooltip(move |window: &mut Window, cx: &mut gpui::App| match command {
+                Some(command) => crate::components::command_tooltip(tip, command)(window, cx),
+                None => tooltip(tip, None)(window, cx),
+            })
             .child(icon(ic, 15., if enabled { color(tint) } else { color(c::TEXT_FAINT) }))
             .into_any_element()
             .into_element()
@@ -144,13 +147,13 @@ impl Render for DebugPanel {
             .child(if running {
                 self.tool("dbg-pause", Icon::Pause, "Pause", None, true, c::TEXT, Debugger::pause, cx)
             } else {
-                self.tool("dbg-resume", Icon::Resume, "Resume Program", Some("F9"), paused, c::GREEN, Debugger::resume, cx)
+                self.tool("dbg-resume", Icon::Resume, "Resume Program", Some("debug_resume"), paused, c::GREEN, Debugger::resume, cx)
             })
-            .child(self.tool("dbg-over", Icon::StepOver, "Step Over", Some("F8"), paused, c::ACCENT, Debugger::step_over, cx))
-            .child(self.tool("dbg-into", Icon::StepInto, "Step Into", Some("F7"), paused, c::ACCENT, Debugger::step_into, cx))
-            .child(self.tool("dbg-out", Icon::StepOut, "Step Out", Some("Shift+F8"), paused, c::ACCENT, Debugger::step_out, cx))
+            .child(self.tool("dbg-over", Icon::StepOver, "Step Over", Some("debug_step_over"), paused, c::ACCENT, Debugger::step_over, cx))
+            .child(self.tool("dbg-into", Icon::StepInto, "Step Into", Some("debug_step_into"), paused, c::ACCENT, Debugger::step_into, cx))
+            .child(self.tool("dbg-out", Icon::StepOut, "Step Out", Some("debug_step_out"), paused, c::ACCENT, Debugger::step_out, cx))
             .child(self.tool("dbg-restart", Icon::Restart, "Restart", None, true, c::TEXT_MUTED, Debugger::restart, cx))
-            .child(self.tool("dbg-stop", Icon::Stop, "Stop", Some("Ctrl+F2"), live, c::RED, Debugger::stop, cx));
+            .child(self.tool("dbg-stop", Icon::Stop, "Stop", Some("debug_stop"), live, c::RED, Debugger::stop, cx));
 
         let dbg = self.debugger.clone();
         let frames_col = div()

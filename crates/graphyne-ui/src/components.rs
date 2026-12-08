@@ -185,6 +185,22 @@ pub fn tooltip(text: impl Into<SharedString>, shortcut: Option<&'static str>) ->
     move |_window, cx| cx.new(|_| Tooltip { text: text.clone(), shortcut: shortcut.map(SharedString::from) }).into()
 }
 
+/// A tooltip with the shortcut of command `id` (see [`crate::keymap`]) as it is set now: the
+/// user's own, or the default of this platform (Cmd on macOS).
+pub fn command_tooltip(text: impl Into<SharedString>, id: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_window, cx| {
+        let shortcut = crate::keymap::shortcut(id, cx).map(SharedString::from);
+        cx.new(|_| Tooltip { text: text.clone(), shortcut }).into()
+    }
+}
+
+/// A fixed shortcut (not a command of the keymap) as this platform writes it: `mod-` is Cmd on
+/// macOS, Ctrl elsewhere.
+pub fn fixed_shortcut(keys: &str) -> String {
+    crate::keymap::label(&crate::actions::m(keys))
+}
+
 /// Matched-character emphasis for fuzzy results: returns (text, bold ranges as char idx).
 pub fn highlighted_label(text: &str, indices: &[u32], base: Hsla, emphasis: Hsla) -> Div {
     let mut row = div().flex().flex_none().overflow_hidden().whitespace_nowrap();

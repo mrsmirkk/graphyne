@@ -231,7 +231,7 @@ impl Render for Welcome {
             .text_color(color(0xFFFFFF))
             .child(icon(Icon::FolderFill, 16., color(0xFFFFFF)))
             .child(div().flex_1().child("Open Folder…"))
-            .child(div().text_size(px(11.5)).text_color(color_a(0xFFFFFF, 0.75)).child("Ctrl+O"))
+            .child(div().text_size(px(11.5)).text_color(color_a(0xFFFFFF, 0.75)).child(crate::components::fixed_shortcut("mod-o")))
             .on_click(cx.listener(|_, _, _, cx| crate::prompt_open_folder(cx)));
         let plugins_button = div()
             .id("welcome-plugins")

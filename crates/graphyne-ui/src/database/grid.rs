@@ -499,7 +499,8 @@ impl DataGrid {
         }
         let m = &ev.keystroke.modifiers;
         let key = ev.keystroke.key.as_str();
-        if m.control && key == "c" {
+        // Ctrl+C, Cmd+C on macOS.
+        if m.secondary() && key == "c" {
             let text = if m.shift { self.selected.and_then(|(ix, _)| self.row_text(ix)) } else { self.selected_value().map(|(_, v)| v.export_text()) };
             if let Some(text) = text {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -544,7 +545,7 @@ impl DataGrid {
 
     fn render_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let GridMenu { position, ix, col } = *self.menu.as_ref()?;
-        let item = |id: &'static str, label: &'static str, shortcut: Option<&'static str>| {
+        let item = |id: &'static str, label: &'static str, shortcut: Option<String>| {
             div()
                 .id(id)
                 .flex()
@@ -580,20 +581,20 @@ impl DataGrid {
             .text_size(px(theme::UI_TEXT))
             .on_mouse_down_out(cx.listener(move |this, _, _, cx| close(this, cx)))
             .when(self.editable && !deleted, |m| {
-                m.child(item("grid-edit", "Edit Value", Some("Enter")).on_click(cx.listener(move |this, _, window, cx| this.start_edit(ix, col, None, window, cx))))
+                m.child(item("grid-edit", "Edit Value", Some("Enter".into())).on_click(cx.listener(move |this, _, window, cx| this.start_edit(ix, col, None, window, cx))))
                     .child(item("grid-null", "Set NULL", None).on_click(cx.listener(move |this, _, _, cx| {
                         close(this, cx);
                         this.set_null(ix, col, cx);
                     })))
                     .child(separator())
             })
-            .child(item("grid-copy", "Copy Value", Some("Ctrl+C")).on_click(cx.listener(move |this, _, _, cx| {
+            .child(item("grid-copy", "Copy Value", Some(crate::components::fixed_shortcut("mod-c"))).on_click(cx.listener(move |this, _, _, cx| {
                 close(this, cx);
                 if let Some((_, v)) = this.selected_value() {
                     cx.write_to_clipboard(ClipboardItem::new_string(v.export_text()));
                 }
             })))
-            .child(item("grid-copy-row", "Copy Row", Some("Ctrl+Shift+C")).on_click(cx.listener(move |this, _, _, cx| {
+            .child(item("grid-copy-row", "Copy Row", Some(crate::components::fixed_shortcut("mod-shift-c"))).on_click(cx.listener(move |this, _, _, cx| {
                 close(this, cx);
                 if let Some(text) = this.row_text(ix) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));

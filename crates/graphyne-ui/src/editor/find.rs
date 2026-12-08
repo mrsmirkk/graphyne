@@ -386,7 +386,7 @@ impl Editor {
                 .cursor_pointer()
                 .hover(|s| s.bg(color(c::HOVER)))
                 .child(icon(if bar.show_replace { Icon::ChevronDown } else { Icon::ChevronRight }, 12., color(c::TEXT_DIM)))
-                .tooltip(crate::components::tooltip("Toggle Replace", Some("Ctrl+H")))
+                .tooltip(crate::components::command_tooltip("Toggle Replace", "replace"))
                 .on_click(move |_, _, cx| {
                     entity.update(cx, |e, cx| {
                         if let Some(bar) = e.find_bar.as_mut() {

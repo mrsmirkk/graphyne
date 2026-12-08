@@ -695,7 +695,7 @@ impl FileTree {
             return; // the name field handles its own keys
         }
         let key = ev.keystroke.key.as_str();
-        let plain = !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt;
+        let plain = !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt && !ev.keystroke.modifiers.platform;
         match key {
             "escape" if self.menu.is_some() || self.confirm_delete.is_some() => {
                 self.menu = None;

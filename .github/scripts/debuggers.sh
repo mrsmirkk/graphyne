@@ -3,7 +3,7 @@
 # stops at a breakpoint, reads `total`, evaluates it, steps a line and runs each program in
 # .github/debug-fixtures to its end. Adapters are downloaded into a fresh state folder, as on a
 # new computer. A language whose toolchain is missing here is skipped, not failed. Runs in
-# bash on Linux and in Git Bash on Windows.
+# bash on Linux and macOS and in Git Bash on Windows.
 #
 #   debuggers.sh <dap_check binary> <fixtures folder> [language…]
 set -u
@@ -23,6 +23,9 @@ mkdir -p "$work/logs"
 cp -r "$fixtures" "$work/src"
 GRAPHYNE_STATE_DIR="$(native "$work/state")"
 export GRAPHYNE_STATE_DIR
+# macOS has no `timeout`; Homebrew's coreutils has it as gtimeout.
+tmo=timeout
+command -v timeout >/dev/null 2>&1 || tmo=gtimeout
 
 # language | file | breakpoint line | tools it needs (a/b: either) | variables for the check
 cases='
@@ -46,7 +49,7 @@ dart|dart/app.dart|3|dart|
 
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 {
-  echo "### Debuggers on $(uname -s | sed 's/^MINGW.*/Windows/')"
+  echo "### Debuggers on $(uname -s | sed -e 's/^MINGW.*/Windows/' -e 's/^Darwin$/macOS/')"
   echo
   echo "| Language | Result | Adapter | Time |"
   echo "|---|---|---|---|"
@@ -83,7 +86,7 @@ while IFS='|' read -r lang file line tools vars; do
     MINGW*/rust | MINGW*/c-lldb) vars="$vars DAP_CHECK_OUTPUT_OPTIONAL=1" ;;
   esac
   # shellcheck disable=SC2086 # $vars: NAME=value words
-  env DAP_CHECK_VERBOSE=1 GRAPHYNE_DAP_TRACE=1 $vars timeout 900 "$check" "$(native "$case_dir")" "$(native "$work/src/$file")" "$line" total 42 graphyne-dap-ok >"$log" 2>&1
+  env DAP_CHECK_VERBOSE=1 GRAPHYNE_DAP_TRACE=1 $vars "$tmo" 900 "$check" "$(native "$case_dir")" "$(native "$work/src/$file")" "$line" total 42 graphyne-dap-ok >"$log" 2>&1
   code=$?
   took=$(( $(date +%s) - start ))
   adapter=$(sed -n 's/^· adapter \([^ ]*\).*/\1/p' "$log" | head -n1)

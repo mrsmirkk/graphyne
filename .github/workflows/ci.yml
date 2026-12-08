@@ -1,10 +1,10 @@
-# Builds Graphyne and runs the test suite on Windows and Linux on every push to main and
-# every pull request.
+# Builds Graphyne and runs the test suite on Windows, Linux and macOS on every push to main
+# and every pull request.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, linux-live]
   pull_request:
   workflow_dispatch:
 
@@ -81,6 +81,37 @@ jobs:
           path: smoke/
           retention-days: 7
 
+  macos:
+    name: macOS — build and tests
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        id: build
+        run: cargo build --locked --workspace --keep-going
+
+      - name: Tests
+        run: cargo test --locked --workspace --no-fail-fast
+
+      # The real window in the runner's desktop session; screenshots and logs are kept as the
+      # run's "macos-smoke" artifact.
+      - name: Smoke test in the runner's desktop session
+        if: always() && steps.build.outcome == 'success'
+        run: bash .github/scripts/macos-smoke.sh target/debug/graphyne smoke
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: macos-smoke
+          path: smoke/
+          retention-days: 7
+
   debuggers:
     name: ${{ matrix.title }} — debuggers
     runs-on: ${{ matrix.os }}
@@ -95,25 +126,33 @@ jobs:
           - os: windows-latest
             title: Windows
             exe: .exe
+          - os: macos-latest
+            title: macOS
+            exe: ""
     steps:
       - uses: actions/checkout@v4
 
       # GDB with DAP (C, C++), Xdebug (PHP), Ruby with its debug gem. On Windows Graphyne
-      # downloads Xdebug itself, so PHP comes without it.
+      # downloads Xdebug itself, so PHP comes without it. macOS debugs C and C++ with LLDB
+      # (Xcode's lldb-dap) and has no `timeout` without coreutils.
       - name: System packages
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gdb php-cli php-xdebug ruby ruby-dev
 
+      - name: coreutils
+        if: runner.os == 'macOS'
+        run: brew install coreutils
+
       - uses: shivammathur/setup-php@v2
-        if: runner.os == 'Windows'
+        if: runner.os != 'Linux'
         with:
           php-version: "8.4"
-          coverage: none
+          coverage: ${{ runner.os == 'macOS' && 'xdebug' || 'none' }}
 
       - uses: ruby/setup-ruby@v1
-        if: runner.os == 'Windows'
+        if: runner.os != 'Linux'
         with:
           ruby-version: "3.4"
 

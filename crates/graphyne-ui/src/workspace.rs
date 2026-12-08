@@ -3491,17 +3491,17 @@ impl Workspace {
             .child(vsep())
             .child(
                 title_button("toggle-left", if self.left { Icon::PanelLeftOn } else { Icon::PanelLeft }, if self.left { color(c::TEXT) } else { tint })
-                    .tooltip(tooltip("Left Panel", Some("Ctrl+1")))
+                    .tooltip(crate::components::command_tooltip("Left Panel", "toggle_left_panel"))
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_left(&ToggleLeftDock, w, cx))),
             )
             .child(
                 title_button("toggle-bottom", if self.bottom && self.detached.is_none() { Icon::PanelBottomOn } else { Icon::PanelBottom }, if self.bottom { color(c::TEXT) } else { tint })
-                    .tooltip(tooltip("Bottom Panel", Some("Ctrl+J")))
+                    .tooltip(crate::components::command_tooltip("Bottom Panel", "toggle_terminal"))
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_bottom(&ToggleBottomDock, w, cx))),
             )
             .child(
                 title_button("toggle-right", if self.right { Icon::PanelRightOn } else { Icon::PanelRight }, if self.right { color(c::TEXT) } else { tint })
-                    .tooltip(tooltip("Right Panel", Some("Ctrl+Alt+B")))
+                    .tooltip(crate::components::command_tooltip("Right Panel", "toggle_right_panel"))
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_right(&ToggleRightDock, w, cx))),
             )
             .child(vsep())
@@ -3570,8 +3570,8 @@ impl Workspace {
             )
             .child(
                 title_button("run", Icon::Play, color(c::TEXT))
-                    .when(!console_active, |b| b.tooltip(tooltip("Run", Some("Shift+F10"))))
-                    .when(console_active, |b| b.tooltip(tooltip("Run Query: the statement under the cursor, or the selection", Some("Ctrl+Enter"))))
+                    .when(!console_active, |b| b.tooltip(crate::components::command_tooltip("Run", "run")))
+                    .when(console_active, |b| b.tooltip(crate::components::command_tooltip("Run Query: the statement under the cursor, or the selection", "sql_run")))
                     .on_click(cx.listener(|this, _, w, cx| this.run_active(w, cx))),
             )
             .child(
@@ -3598,7 +3598,7 @@ impl Workspace {
             )
             .child(
                 title_button("debug", Icon::Bug, if self.debugger.read(cx).is_live() { color(c::GREEN) } else { color(c::TEXT) })
-                    .tooltip(tooltip("Debug", Some("Shift+F9")))
+                    .tooltip(crate::components::command_tooltip("Debug", "debug"))
                     .on_click(cx.listener(|this, _, w, cx| this.debug_active(&DebugActive, w, cx))),
             )
             .child(
@@ -4133,7 +4133,8 @@ impl Workspace {
     /// Projects menu (title-bar grid button) and main menu (gear).
     fn render_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let menu = self.menu.filter(|m| *m != Menu::Python)?;
-        let item = |id: &'static str, label: SharedString, detail: Option<SharedString>, shortcut: Option<&'static str>| {
+        let key = |id: &str| crate::keymap::shortcut(id, cx).map(SharedString::from);
+        let item = |id: &'static str, label: SharedString, detail: Option<SharedString>, shortcut: Option<SharedString>| {
             div()
                 .id(id)
                 .flex()
@@ -4194,7 +4195,7 @@ impl Workspace {
                 let has_editor = self.pane().read(cx).active_editor().is_some();
                 let separator = || div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(color(c::BORDER));
                 // Disabled entries stay visible (dimmed), so the menu doesn't change shape.
-                let action = |id: &'static str, label: &'static str, shortcut: Option<&'static str>, enabled: bool, act: Box<dyn gpui::Action>| {
+                let action = |id: &'static str, label: &'static str, shortcut: Option<SharedString>, enabled: bool, act: Box<dyn gpui::Action>| {
                     let row = item(id, label.into(), None, shortcut);
                     if enabled {
                         row.on_click(cx.listener(move |this, _, window, cx| {
@@ -4210,24 +4211,24 @@ impl Workspace {
                     .left(px(8.))
                     .w(px(300.))
                     .max_h(px(560.))
-                    .child(action("file-new", "New File…", Some("Alt+Insert"), true, Box::new(NewFile)))
+                    .child(action("file-new", "New File…", key("new_file"), true, Box::new(NewFile)))
                     .child(action("file-new-folder", "New Folder…", None, true, Box::new(NewFolder)))
-                    .child(action("file-open", "Open File…", Some("Ctrl+O"), true, Box::new(OpenFile)))
+                    .child(action("file-open", "Open File…", key("open_file"), true, Box::new(OpenFile)))
                     .child(open_folder)
                     .child(separator())
-                    .child(action("file-save", "Save", Some("Ctrl+S"), has_editor, Box::new(SaveFile)))
-                    .child(action("file-save-as", "Save As…", Some("Ctrl+Shift+S"), has_editor, Box::new(SaveAs)))
-                    .child(action("file-save-all", "Save All", Some("Ctrl+Alt+S"), true, Box::new(SaveAll)))
+                    .child(action("file-save", "Save", key("save"), has_editor, Box::new(SaveFile)))
+                    .child(action("file-save-as", "Save As…", key("save_as"), has_editor, Box::new(SaveAs)))
+                    .child(action("file-save-all", "Save All", key("save_all"), true, Box::new(SaveAll)))
                     .child(separator())
-                    .child(action("file-close-tab", "Close Tab", Some("Ctrl+F4"), true, Box::new(CloseActiveTab)))
+                    .child(action("file-close-tab", "Close Tab", key("close_tab"), true, Box::new(CloseActiveTab)))
                     .child(action("file-close-all", "Close All Tabs", None, true, Box::new(CloseAllTabs)))
                     .child(close_project)
                     .child(separator())
                     .child(action("file-history", "Local History…", None, true, if has_editor { Box::new(LocalHistory) as Box<dyn gpui::Action> } else { Box::new(LocalHistoryProject) }))
                     .child(separator())
                     .child(action("file-updates", "Check for Updates…", None, true, Box::new(crate::actions::CheckForUpdates)))
-                    .child(action("file-settings", "Settings…", Some("Ctrl+,"), true, Box::new(OpenSettings)))
-                    .child(action("file-exit", "Exit", None, true, Box::new(Quit)))
+                    .child(action("file-settings", "Settings…", key("settings"), true, Box::new(OpenSettings)))
+                    .child(action("file-exit", if cfg!(target_os = "macos") { "Quit Graphyne" } else { "Exit" }, key("exit"), true, Box::new(Quit)))
             }
             Menu::Projects => {
                 let current = self.root.clone();
@@ -4391,7 +4392,7 @@ impl Workspace {
             Menu::Python => unreachable!("drawn by render_python_menu"),
             Menu::App => panel
                 .right(px(130.))
-                .child(item("menu-settings", "Settings…".into(), None, Some("Ctrl+,")).on_click(cx.listener(|this, _, window, cx| {
+                .child(item("menu-settings", "Settings…".into(), None, key("settings")).on_click(cx.listener(|this, _, window, cx| {
                     this.menu = None;
                     this.pane().update(cx, |p, cx| p.open_settings_page(window, cx));
                     cx.notify();
@@ -4403,7 +4404,7 @@ impl Workspace {
                     this.pane().update(cx, |p, cx| p.open_plugins_page(window, cx));
                     cx.notify();
                 })))
-                .child(item("menu-actions", "All Actions…".into(), None, Some("Ctrl+Shift+O")).on_click(cx.listener(|this, _, window, cx| {
+                .child(item("menu-actions", "All Actions…".into(), None, Some(crate::components::fixed_shortcut("mod-shift-o").into())).on_click(cx.listener(|this, _, window, cx| {
                     this.menu = None;
                     this.toggle_search(window, cx);
                     cx.notify();

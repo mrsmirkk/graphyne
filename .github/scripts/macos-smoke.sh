@@ -29,7 +29,10 @@ git -C "$demo" init -q && git -C "$demo" add . && git -C "$demo" -c user.name=ci
 shot() { screencapture -x "$out/$1.png" && echo "shot $1"; }
 alive() { kill -0 "$1" 2>/dev/null || { echo "graphyne exited early (see $2.log)"; return 1; }; }
 # Brings the process's window to the front (System Events, which the runner allows).
-front() { osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $1) to true" 2>/dev/null; }
+front() {
+    osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $1) to true" 2>&1
+    echo "frontmost: $(osascript -e 'tell application "System Events" to get name of first process whose frontmost is true' 2>&1)"
+}
 
 status=0
 "$bin" > "$out/welcome.log" 2>&1 &

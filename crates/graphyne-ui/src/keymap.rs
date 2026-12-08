@@ -22,10 +22,13 @@ pub struct Command {
 }
 
 macro_rules! cmd {
-    ($id:literal, $label:literal, $group:literal, $context:literal, [$($key:literal),*], $action:expr) => {
+    ($id:literal, $label:literal, $group:literal, $context:literal, [$($key:expr),*], $action:expr) => {
         Command { id: $id, label: $label, group: $group, context: $context, defaults: &[$($key),*], action: || Box::new($action) }
     };
 }
+
+/// Ctrl+Q as in JetBrains IDEs; on macOS Cmd+Q quits, so F1 (as in IntelliJ for macOS).
+const QUICK_DOCUMENTATION: &str = if cfg!(target_os = "macos") { "f1" } else { "mod-q" };
 
 pub static GROUPS: &[&str] = &["General", "Files and tabs", "Panels", "Run and debug", "Editor", "Git", "Terminal", "Database"];
 
@@ -82,7 +85,7 @@ pub static COMMANDS: &[Command] = &[
     cmd!("find_usages", "Find Usages", "Editor", "Editor", ["alt-f7"], editor::FindUsages),
     cmd!("reformat", "Reformat Code", "Editor", "Editor", ["mod-alt-l"], editor::ReformatCode),
     cmd!("go_to_definition", "Go to Definition", "Editor", "Editor", ["mod-b", "f12"], editor::GoToDefinition),
-    cmd!("quick_documentation", "Quick Documentation", "Editor", "Editor", ["mod-q"], editor::QuickDocumentation),
+    cmd!("quick_documentation", "Quick Documentation", "Editor", "Editor", [QUICK_DOCUMENTATION], editor::QuickDocumentation),
     cmd!("parameter_info", "Parameter Info", "Editor", "Editor", ["mod-p"], editor::ParameterInfo),
     cmd!("code_actions", "Show Code Actions", "Editor", "Editor", ["alt-enter"], editor::ShowCodeActions),
     cmd!("completion", "Show Completions", "Editor", "Editor", ["mod-space"], editor::ShowCompletions),

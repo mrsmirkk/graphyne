@@ -6,7 +6,7 @@
 
 use crate::actions::terminal as term_actions;
 use crate::assets::Icon;
-use crate::components::{icon, island, island_header, small_icon_button, tooltip};
+use crate::components::{icon, island, island_header, small_icon_button};
 use crate::theme::{self, c, color, color_a};
 use gpui::prelude::*;
 use gpui::{
@@ -898,7 +898,7 @@ impl Render for TerminalPanel {
         header = header
             .child(
                 small_icon_button("term-new", Icon::Plus, color(c::TEXT_MUTED))
-                    .tooltip(tooltip("New Terminal", Some("Ctrl+Shift+T")))
+                    .tooltip(crate::components::command_tooltip("New Terminal", "new_terminal"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.new_terminal(cx);
                         this.focus_active(window, cx);
@@ -918,7 +918,7 @@ impl Render for TerminalPanel {
                     .text_size(px(theme::UI_SMALL))
                     .text_color(color(c::TEXT_MUTED))
                     .hover(|s| s.bg(color(c::HOVER)).text_color(color(c::TEXT)))
-                    .tooltip(tooltip(if detached { "Attach back to the main window" } else { "Detach into a separate window" }, Some("Alt+Shift+F12")))
+                    .tooltip(crate::components::command_tooltip(if detached { "Attach back to the main window" } else { "Detach into a separate window" }, "detach_terminal"))
                     .child(icon(if detached { Icon::Attach } else { Icon::Detach }, 13., color(c::TEXT_MUTED)))
                     .child(if detached { "Attach" } else { "Detach" })
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalPanelEvent::ToggleDetach))),

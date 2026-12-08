@@ -722,9 +722,11 @@ fn python(file: &Path, dir: &Path, title: &str, root: &Path, progress: &dyn Fn(&
 }
 
 /// lldb-dap (stdio) or CodeLLDB (TCP).
-/// lldb-dap (LLVM) or CodeLLDB on PATH, else Graphyne's CodeLLDB (downloaded on first use).
+/// lldb-dap (LLVM; on macOS also Xcode's) or CodeLLDB on PATH, else Graphyne's CodeLLDB
+/// (downloaded on first use).
 fn lldb_adapter(progress: &dyn Fn(&str)) -> Result<(&'static str, PathBuf, Vec<String>, Transport), String> {
-    if let Some(p) = which("lldb-dap").or_else(|| which("lldb-vscode")).filter(|p| lldb_dap_starts(p)) {
+    let lldb_dap = which("lldb-dap").or_else(|| which("lldb-vscode")).or_else(xcode_lldb_dap);
+    if let Some(p) = lldb_dap.filter(|p| lldb_dap_starts(p)) {
         return Ok(("lldb-dap", p, Vec::new(), Transport::Stdio));
     }
     let p = match which("codelldb") {
@@ -736,6 +738,16 @@ fn lldb_adapter(progress: &dyn Fn(&str)) -> Result<(&'static str, PathBuf, Vec<S
     // The console evaluates expressions (`p.x + p.y`), not LLDB commands.
     let settings = json!({ "showDisassembly": "never", "consoleMode": "evaluate" }).to_string();
     Ok(("codelldb", p, vec!["--port".into(), port.to_string(), "--settings".into(), settings], Transport::Tcp { port }))
+}
+
+/// Xcode's lldb-dap (Xcode 16 and newer), which isn't on PATH: `xcrun --find lldb-dap`.
+fn xcode_lldb_dap() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = hidden_command("xcrun").args(["--find", "lldb-dap"]).stdin(std::process::Stdio::null()).output().ok()?;
+    let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    (out.status.success() && path.is_file()).then_some(path)
 }
 
 /// lldb-dap runs at all: LLVM's Windows build needs the Python DLL its LLDB was built with and,
