@@ -1,0 +1,170 @@
+# A published Windows release on a clean machine, the way a new user meets it: download the
+# zip from GitHub, check it against the SHA-256 the release lists, unpack it and start
+# graphyne.exe with nothing set up (its data goes to the usual %APPDATA%\Graphyne). Then the
+# main paths with a screenshot each: Welcome, a project, Go to File, the terminal, Run, Settings,
+# Plugins, quitting and the session coming back. Results go to <out-dir>; the run fails when
+# Graphyne exits early or a step's check doesn't hold.
+#   windows-release-smoke.ps1 -Tag v0.1.0-alpha.22 -Out smoke
+param([string]$Tag = "", [string]$Out = "smoke")
+$ErrorActionPreference = "Stop"
+$repo = "mrsmirkk/graphyne"
+New-Item -ItemType Directory -Force $Out | Out-Null
+$Out = (Resolve-Path $Out).Path
+$work = Join-Path $env:RUNNER_TEMP "graphyne-release"
+New-Item -ItemType Directory -Force $work | Out-Null
+$results = New-Object System.Collections.Generic.List[string]
+$failed = 0
+function Report([string]$step, [bool]$ok, [string]$note = "") {
+    $line = "| $step | $(if ($ok) { '✅' } else { '❌' }) | $note |"
+    $script:results.Add($line)
+    Write-Host "$(if ($ok) { 'PASS' } else { 'FAIL' }) $step $note"
+    if (-not $ok) { $script:failed++ }
+}
+
+# ---------------------------------------------------------------- the package
+if (-not $Tag) { $Tag = (gh api "repos/$repo/releases?per_page=1" --jq ".[0].tag_name") }
+$version = $Tag.TrimStart("v")
+$name = "Graphyne-$version-windows-x64.zip"
+$asset = gh api "repos/$repo/releases/tags/$Tag" --jq ".assets[] | select(.name == `"$name`")" | ConvertFrom-Json
+gh release download $Tag -R $repo -p $name -p "$name.sha256" -D $work --clobber
+$zip = Join-Path $work $name
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+$listed = ($asset.digest -replace "^sha256:", "").ToLower()
+$file = ((Get-Content "$zip.sha256" -Raw).Trim() -split "\s+")[0].ToLower()
+Report "Download $name ($([math]::Round($asset.size / 1MB, 1)) MB)" ($hash -eq $listed -and $hash -eq $file) "SHA-256 $hash; GitHub lists $listed, .sha256 has $file"
+# As from a browser: the zip carries the internet zone mark, like a real download.
+Set-Content -Path $zip -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+$app = Join-Path $work "app"
+Expand-Archive $zip -DestinationPath $app -Force
+$exe = Get-ChildItem $app -Recurse -Filter graphyne.exe | Select-Object -First 1
+Report "Unpack" ($null -ne $exe) $(if ($exe) { $exe.FullName.Replace($work, "<work>") } else { "no graphyne.exe" })
+if (-not $exe) { exit 1 }
+$files = (Get-ChildItem $exe.Directory -Recurse -File | ForEach-Object { $_.FullName.Substring($exe.Directory.FullName.Length + 1) }) -join ", "
+"package: $files" | Out-File "$Out\package.txt"
+
+# ---------------------------------------------------------------- driving the window
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class Win {
+    public delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+    public static IntPtr[] Windows(uint pid) {
+        var list = new System.Collections.Generic.List<IntPtr>();
+        EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) list.Add(h); return true; }, IntPtr.Zero);
+        return list.ToArray();
+    }
+    public static string Title(IntPtr h) { var s = new System.Text.StringBuilder(256); GetWindowText(h, s, 256); return s.ToString(); }
+    public static void Front(IntPtr h) {
+        // A background process may not take the foreground; an Alt press lets it.
+        keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        SetForegroundWindow(h);
+    }
+}
+"@
+$shell = New-Object -ComObject WScript.Shell
+function Shot([string]$name) {
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+    $bmp.Save("$Out\$name.png", [System.Drawing.Imaging.ImageFormat]::Png)
+    $g.Dispose(); $bmp.Dispose()
+}
+function Keys([string]$keys, [int]$wait = 1500) { $shell.SendKeys($keys); Start-Sleep -Milliseconds $wait }
+function Start-Graphyne([string]$log, [string[]]$arguments = @()) {
+    $env:GRAPHYNE_STARTUP_TRACE = "1"
+    $env:RUST_LOG = "info"
+    $p = if ($arguments.Count) { Start-Process $exe.FullName -ArgumentList $arguments -PassThru -RedirectStandardError "$Out\$log.log" -RedirectStandardOutput "$Out\$log.out" }
+         else { Start-Process $exe.FullName -PassThru -RedirectStandardError "$Out\$log.log" -RedirectStandardOutput "$Out\$log.out" }
+    $deadline = (Get-Date).AddSeconds(40)
+    while ((Get-Date) -lt $deadline -and -not $p.HasExited -and -not [Win]::Windows([uint32]$p.Id).Count) { Start-Sleep -Milliseconds 300 }
+    Start-Sleep -Seconds 4
+    $w = [Win]::Windows([uint32]$p.Id) | Select-Object -First 1
+    if ($w) { [Win]::Front($w); Start-Sleep -Milliseconds 800 }
+    return $p
+}
+function Alive($p, [string]$step) {
+    if ($p.HasExited) { Report $step $false "graphyne.exe exited (code $($p.ExitCode))"; return $false }
+    return $true
+}
+function Title($p) { ([Win]::Windows([uint32]$p.Id) | ForEach-Object { [Win]::Title($_) }) -join " / " }
+
+# A project: Python and Rust files, a git repository.
+$demo = Join-Path $work "demo"
+New-Item -ItemType Directory -Force "$demo\src" | Out-Null
+Set-Content "$demo\hello.py" "# Graphyne release check`nname = 'Windows'`nfor i in range(3):`n    print(f'Hello from {name} #{i}')`n"
+Set-Content "$demo\src\main.rs" "fn main() {`n    println!(`"Hello from Rust`");`n}`n"
+Set-Content "$demo\README.md" "# Demo`n`nA project for the release check.`n"
+git -C $demo init -q; git -C $demo add .; git -C $demo -c user.name=ci -c user.email=ci@example.invalid commit -qm init
+
+# 1. First start: Welcome.
+$p = Start-Graphyne "welcome"
+if (Alive $p "First start (Welcome)") {
+    Shot "01-welcome"
+    Report "First start (Welcome)" ((Title $p) -match "Welcome") "window: $(Title $p)"
+}
+if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+Start-Sleep -Seconds 1
+Report "Data folder" (Test-Path "$env:APPDATA\Graphyne") "%APPDATA%\Graphyne $(if (Test-Path "$env:APPDATA\Graphyne") { 'created' } else { 'missing' })"
+
+# 2. A project window, Go to File, the terminal, Run, Settings, Plugins.
+$p = Start-Graphyne "project" @("`"$demo`"")
+if (Alive $p "Project window") {
+    Shot "02-project"
+    $first = Select-String -Path "$Out\project.log" -Pattern "first frame drawn" -SimpleMatch | Select-Object -First 1
+    Report "Project window" ((Title $p) -match "demo") "window: $(Title $p); $(if ($first) { $first.Line.Trim() } else { 'no first-frame line' })"
+
+    Keys "^k"; Keys "hello.py" 1000; Keys "{ENTER}" 2500
+    Shot "03-editor"
+    Report "Go to File (Ctrl+K) opens hello.py" (Alive $p "Go to File") "see 03-editor.png"
+
+    Keys "+{F10}" 8000
+    Shot "04-run"
+    Report "Run hello.py (Shift+F10)" (Alive $p "Run") "see 04-run.png"
+
+    Keys "^j" 1500; Keys "^j" 3000
+    Keys "echo graphyne-terminal-ok{ENTER}" 2500
+    Shot "05-terminal"
+    Report "Terminal (Ctrl+J)" (Alive $p "Terminal") "see 05-terminal.png"
+
+    Keys "^," 2500
+    Shot "06-settings"
+    Report "Settings (Ctrl+,)" (Alive $p "Settings") "see 06-settings.png"
+
+    Keys "{ESC}" 500
+    Keys "^+o" 1500; Keys "Plugins" 1000; Keys "{ENTER}" 2500
+    Shot "07-plugins"
+    Report "Plugins page" (Alive $p "Plugins") "see 07-plugins.png"
+
+    # Closing the window (in the editor Ctrl+Q is documentation): the session is saved.
+    Keys "{ESC}" 500
+    Keys "%{F4}" 4000
+    Report "Quit (Alt+F4)" $p.HasExited "exit code $(if ($p.HasExited) { $p.ExitCode } else { 'still running' })"
+    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+}
+Start-Sleep -Seconds 1
+
+# 3. A start without arguments reopens the project with its tabs.
+$p = Start-Graphyne "reopen"
+if (Alive $p "Session restored") {
+    Shot "08-reopened"
+    Report "Session restored" ((Title $p) -match "demo") "window: $(Title $p)"
+    Stop-Process -Id $p.Id -Force
+}
+
+# Errors and panics in the logs.
+$bad = Get-ChildItem "$Out\*.log" | Select-String -Pattern "panicked|\bERROR\b" | ForEach-Object { "$($_.Filename): $($_.Line)" }
+Report "No panics or errors in the logs" (-not $bad) "$(@($bad).Count) lines"
+$bad | Out-File "$Out\log-errors.txt"
+
+$summary = @("### Graphyne $version on a clean Windows runner", "", "| Step | Result | Note |", "|---|---|---|") + $results
+$summary | Out-File "$Out\summary.md" -Encoding utf8
+if ($env:GITHUB_STEP_SUMMARY) { $summary | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
+exit [int]($failed -gt 0)

@@ -1,0 +1,33 @@
+# A published Windows release on a clean runner, as a new user gets it: Actions → "Release
+# check (Windows)" → Run workflow, with a tag (empty: the newest release). Screenshots and logs
+# are kept as the run's artifact.
+name: Release check (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (empty for the newest)
+        required: false
+        default: ""
+
+jobs:
+  check:
+    name: Release on a clean Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./.github/scripts/windows-release-smoke.ps1 -Tag "${{ inputs.tag }}" -Out release-check
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-check-windows
+          path: release-check/
+          retention-days: 14
