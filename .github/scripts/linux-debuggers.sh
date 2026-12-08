@@ -81,21 +81,6 @@ while IFS='|' read -r lang file line tools; do
       echo "----- adapters folder -----"
       find "$GRAPHYNE_STATE_DIR/adapters" -maxdepth 4 \( -path '*/node_modules' -prune -o -print \) | sed "s|$GRAPHYNE_STATE_DIR/||" | head -n 60
     fi
-    # TEMPORARY: what lua-debug does with an initialize request.
-    if [ "$lang" = lua ] && command -v strace >/dev/null; then
-      echo "----- lua-debug under strace -----"
-      body='{"seq":1,"type":"request","command":"initialize","arguments":{"adapterID":"lua"}}'
-      ld="$GRAPHYNE_STATE_DIR/adapters/lua-debug-2.3.0/extension"
-      ls -la "$ld/bin" | head -n 20
-      printf 'Content-Length: %d\r\n\r\n%s' "${#body}" "$body" >"$work/init.msg"
-      (sleep 8; cat /dev/null) | cat "$work/init.msg" - | strace -f -s 120 -e 'trace=!openat,mmap,mprotect,munmap,brk,newfstatat,fstat,lseek,close' -o "$work/logs/lua-strace.log" timeout 10 "$ld/bin/lua-debug"
-      echo "exit $?"
-      head -c 3000 "$work/logs/lua-strace.log" | tail -n 25 | cut -c1-250
-      echo "..."
-      tail -n 50 "$work/logs/lua-strace.log" | cut -c1-250
-      echo "----- lua-debug client.log -----"
-      cat "$ld/client.log" 2>/dev/null | tail -n 30
-    fi
     echo "-----"
   fi
 done <<<"$cases"
