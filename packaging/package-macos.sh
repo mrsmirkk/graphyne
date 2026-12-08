@@ -152,7 +152,9 @@ codesign --verify --deep --strict "$app"
 
 zip="$dist/$name.zip"
 rm -f "$zip"
-ditto -c -k --keepParent "$app" "$zip"
+# No resource forks, extended attributes or quarantine flags in the zip: Graphyne unpacks it
+# itself when it updates.
+ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$zip"
 (cd "$dist" && shasum -a 256 "$name.zip" > "$name.zip.sha256")
 
 size() { du -sm "$1" | cut -f1; }

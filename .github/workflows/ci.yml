@@ -99,6 +99,13 @@ jobs:
       - name: Tests
         run: cargo test --locked --workspace --no-fail-fast
 
+      # An update of Graphyne.app from a local release list: download, SHA-256, unpack, swap.
+      - name: Update of Graphyne.app
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          cargo build --locked -p graphyne-core --example update_check
+          bash .github/scripts/macos-update.sh target/debug/examples/update_check
+
       # The real window in the runner's desktop session; screenshots and logs are kept as the
       # run's "macos-smoke" artifact.
       - name: Smoke test in the runner's desktop session

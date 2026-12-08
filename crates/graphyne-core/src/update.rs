@@ -1,8 +1,9 @@
 //! Updates from the project's GitHub releases: is there a newer Graphyne, download and check
 //! its package, and put it in place of the running copy. Windows lets a running exe (or a
 //! loaded DLL) be renamed but not overwritten, so every file the package replaces is renamed
-//! to `<name>.old-update` first; the next start removes those. Blocking — call from
-//! background threads.
+//! to `<name>.old-update` first; the next start removes those. On macOS the whole
+//! `Graphyne.app` is swapped for the new one (the old bundle becomes `Graphyne.app.old-update`
+//! next to it). Blocking — call from background threads.
 
 use crate::download;
 use std::path::{Path, PathBuf};
@@ -37,13 +38,24 @@ fn package_suffix() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Some("-windows-x64.zip"),
         ("linux", "x86_64") => Some("-linux-x64.tar.gz"),
+        ("macos", "aarch64") => Some("-macos-arm64.zip"),
+        ("macos", "x86_64") => Some("-macos-x64.zip"),
         _ => None,
     }
 }
 
-/// This computer has a package Graphyne can download and put over itself.
+/// This computer has a package Graphyne can download and put over itself (on macOS: Graphyne
+/// runs from its `.app`, not as a bare program).
 pub fn can_update_itself() -> bool {
-    package_suffix().is_some()
+    package_suffix().is_some() && (!cfg!(target_os = "macos") || app_dir().as_deref().and_then(bundle_of).is_some())
+}
+
+/// The `.app` bundle whose `Contents/MacOS` is `app_dir`.
+pub fn bundle_of(app_dir: &Path) -> Option<PathBuf> {
+    let contents = app_dir.parent()?;
+    let bundle = contents.parent()?;
+    let is_bundle = app_dir.file_name()? == "MacOS" && contents.file_name()? == "Contents" && bundle.extension().is_some_and(|e| e.eq_ignore_ascii_case("app"));
+    is_bundle.then(|| bundle.to_path_buf())
 }
 
 pub fn exe_name() -> &'static str {
@@ -147,8 +159,13 @@ pub fn download(release: &Release, dir: &Path) -> Result<PathBuf, String> {
     app_folder_in(&staging).ok_or_else(|| format!("{} has no {}", release.zip_name, exe_name()))
 }
 
-/// graphyne.exe at the top of the unpacked package or in its single folder.
+/// graphyne.exe at the top of the unpacked package or in its single folder; on macOS the
+/// package's `.app`.
 fn app_folder_in(staging: &Path) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") { bundle_in(staging) } else { folder_with_exe(staging) }
+}
+
+fn folder_with_exe(staging: &Path) -> Option<PathBuf> {
     if staging.join(exe_name()).is_file() {
         return Some(staging.to_path_buf());
     }
@@ -157,6 +174,67 @@ fn app_folder_in(staging: &Path) -> Option<PathBuf> {
         [one] if one.join(exe_name()).is_file() => Some(one.clone()),
         _ => None,
     }
+}
+
+/// The `.app` at the top of an unpacked macOS package.
+fn bundle_in(staging: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(staging)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")) && p.join("Contents").join("MacOS").join("graphyne").is_file())
+}
+
+/// Put the downloaded package in place of the copy in `app_dir`: the whole bundle on macOS,
+/// the package's files over the folder elsewhere.
+pub fn put_in_place(staged: &Path, app_dir: &Path) -> Result<(), String> {
+    match bundle_of(app_dir) {
+        Some(bundle) if cfg!(target_os = "macos") => install_bundle(staged, &bundle),
+        _ => install(staged, app_dir).map(drop),
+    }
+}
+
+/// Swap the bundle `bundle` for `new_app`: the old one is renamed to `<name>.app.old-update`
+/// (the running program keeps its files) and removed at the next start. A failure puts the old
+/// bundle back.
+pub fn install_bundle(new_app: &Path, bundle: &Path) -> Result<(), String> {
+    // A downloaded app that was never moved runs from a read-only copy (Gatekeeper's
+    // translocation), which can't be replaced.
+    if bundle.components().any(|c| c.as_os_str() == "AppTranslocation") {
+        return Err("macOS runs this copy from a read-only place because it wasn't moved after the download: move Graphyne.app to Applications, start it from there and update again".into());
+    }
+    let old = old_name(bundle);
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::rename(bundle, &old).map_err(|e| format!("Graphyne can't replace {}: {e}", bundle.display()))?;
+    // The download is usually on the same disk; else it is copied.
+    let moved = std::fs::rename(new_app, bundle).or_else(|_| copy_tree(new_app, bundle));
+    if let Err(e) = moved {
+        let _ = std::fs::remove_dir_all(bundle);
+        let _ = std::fs::rename(&old, bundle);
+        return Err(format!("{}: {e}", bundle.display()));
+    }
+    Ok(())
+}
+
+/// Copies a folder with its permissions and symbolic links.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else if kind.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)?;
+            #[cfg(not(unix))]
+            std::fs::copy(&src, &dst).map(drop)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
 }
 
 fn old_name(path: &Path) -> PathBuf {
@@ -254,8 +332,13 @@ pub fn install(from: &Path, to: &Path) -> Result<usize, String> {
     Ok(files.len())
 }
 
-/// Remove what the last update left: the replaced files that were running then.
+/// Remove what the last update left: the replaced files that were running then (on macOS the
+/// old bundle).
 pub fn clean_up(app_dir: &Path) {
+    if let Some(bundle) = bundle_of(app_dir) {
+        let _ = std::fs::remove_dir_all(old_name(&bundle));
+        return;
+    }
     fn walk(dir: &Path, depth: usize) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         for entry in entries.flatten() {
@@ -312,6 +395,40 @@ mod tests {
         assert_eq!(newest_for(LIST, "0.0.9", "-windows-x64.zip").unwrap(), None);
         assert!(newest_for("{}", "0.1.0", "-windows-x64.zip").is_err());
         assert!(newest_for(LIST, "not a version", "-windows-x64.zip").is_err());
+    }
+
+    #[test]
+    fn a_macos_update_swaps_the_whole_bundle() {
+        let base = std::env::temp_dir().join(format!("graphyne-bundle-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let make = |root: &Path, text: &str| {
+            let macos = root.join("Graphyne.app").join("Contents").join("MacOS");
+            std::fs::create_dir_all(&macos).unwrap();
+            std::fs::write(macos.join("graphyne"), text).unwrap();
+            macos
+        };
+        let app_dir = make(&base.join("Applications"), "old");
+        let staging = base.join("staging");
+        make(&staging, "new");
+        std::fs::create_dir_all(staging.join("__MACOSX")).unwrap();
+        let bundle = bundle_of(&app_dir).unwrap();
+        assert_eq!(bundle, base.join("Applications").join("Graphyne.app"));
+        assert!(bundle_of(&base).is_none());
+        let new_app = bundle_in(&staging).unwrap();
+        assert_eq!(new_app, staging.join("Graphyne.app"));
+
+        install_bundle(&new_app, &bundle).unwrap();
+        assert_eq!(std::fs::read_to_string(app_dir.join("graphyne")).unwrap(), "new");
+        let old = base.join("Applications").join("Graphyne.app.old-update");
+        assert_eq!(std::fs::read_to_string(old.join("Contents").join("MacOS").join("graphyne")).unwrap(), "old");
+        clean_up(&app_dir);
+        assert!(!old.exists());
+        assert!(app_dir.join("graphyne").is_file());
+
+        // A copy run from Gatekeeper's read-only place isn't touched.
+        let translocated = base.join("AppTranslocation").join("Graphyne.app");
+        assert!(install_bundle(&new_app, &translocated).unwrap_err().contains("move Graphyne.app to Applications"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -384,9 +501,9 @@ mod tests {
         let inner = base.join("Graphyne-0.1.0-alpha.19-windows-x64");
         std::fs::create_dir_all(&inner).unwrap();
         std::fs::write(inner.join(exe_name()), "x").unwrap();
-        assert_eq!(app_folder_in(&base), Some(inner.clone()));
+        assert_eq!(folder_with_exe(&base), Some(inner.clone()));
         std::fs::write(base.join(exe_name()), "x").unwrap();
-        assert_eq!(app_folder_in(&base), Some(base.clone()));
+        assert_eq!(folder_with_exe(&base), Some(base.clone()));
         let _ = std::fs::remove_dir_all(&base);
         assert!(is_dev_build(&Path::new("src").join("graphyne").join("target").join("release")));
         assert!(!is_dev_build(&Path::new("Tools").join("Graphyne-0.1.0-alpha.18-windows-x64")));

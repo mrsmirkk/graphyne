@@ -149,7 +149,7 @@ impl Updater {
         let dir = state.join("update");
         let work = cx.background_spawn(async move {
             let staged = update::download(&release, &dir)?;
-            let result = update::install(&staged, &app);
+            let result = update::put_in_place(&staged, &app);
             let _ = std::fs::remove_dir_all(&dir);
             result.map(|_| release)
         });

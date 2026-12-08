@@ -478,8 +478,7 @@ single portable `.exe`.
 Planned, roughly in this order:
 
 - [ ] **Linux**: try the preview build on real desktops (GNOME and KDE, Wayland and X11).
-- [ ] **macOS**: try the preview build on a real Mac; updates from inside the app (on macOS
-  a new version is downloaded by hand for now).
+- [ ] **macOS**: try the preview build on a real Mac.
 
 Have an idea? Open an issue.
 
@@ -511,9 +510,12 @@ from `target/`) only points to the release.
 notarized by Apple, so the first start is refused ("Apple could not verify…"): open **System
 Settings → Privacy & Security** and click **Open Anyway** next to Graphyne (or, in Terminal,
 `xattr -dr com.apple.quarantine /Applications/Graphyne.app`). Shortcuts use Cmd where Windows
-uses Ctrl (Quick Documentation is F1, as Cmd+Q quits). Graphyne keeps its data in
+uses Ctrl (Quick Documentation is F1, as Cmd+Q quits; in the terminal Cmd+C / Cmd+V copy and
+paste, and Ctrl+C always goes to the program). Graphyne keeps its data in
 `~/Library/Application Support/Graphyne`, extensions and their settings in `~/.config/graphyne`,
-passwords in the Keychain. macOS 11 or newer.
+passwords in the Keychain. Updates work as on Windows: **Update** swaps the whole
+`Graphyne.app` for the new one (Graphyne must be able to write where the app is, e.g.
+Applications). macOS 11 or newer.
 
 **Requirements:** Windows 10 or 11 (x64) with a DirectX 11 GPU. JetBrains Mono and Inter fonts are
 used when installed (otherwise Cascadia Mono / Segoe UI). For language features, run and debug,
