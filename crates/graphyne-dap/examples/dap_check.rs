@@ -172,13 +172,21 @@ fn check(a: &[String], children: &mut Vec<Child>) -> anyhow::Result<()> {
             DapEvent::Initialized => {
                 let b = wait(client.request("setBreakpoints", json!({ "source": { "path": file }, "breakpoints": model::source_breakpoints(&[model::BreakpointSpec::at(line - 1)]) })), ANSWER)?;
                 eprintln!("· breakpoints {}", b["breakpoints"]);
-                let _ = wait(client.request("setExceptionBreakpoints", json!({ "filters": [] })), ANSWER);
-                wait(client.request("configurationDone", json!({})), ANSWER)?;
+                // As in the IDE: an error here doesn't end the session.
+                for (command, args) in [("setExceptionBreakpoints", json!({ "filters": [] })), ("configurationDone", json!({}))] {
+                    if let Err(e) = wait(client.request(command, args), ANSWER) {
+                        eprintln!("· {e:#} (ignored, as in the IDE)");
+                    }
+                }
             }
             DapEvent::RunInTerminal { request_seq, cwd, args, env, .. } => {
                 let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| r.cwd.clone());
                 children.push(run_program(&args, &cwd, &env, &output)?);
                 client.respond(request_seq, "runInTerminal", true, json!({}));
+            }
+            DapEvent::Stopped { reason, thread_id, .. } if reason == "entry" && stops == 0 => {
+                // Dart pauses each isolate at its start and resumes it itself.
+                eprintln!("· stopped (entry) on thread {thread_id:?}: left to the adapter");
             }
             DapEvent::Stopped { reason, thread_id, .. } => {
                 stops += 1;
@@ -203,10 +211,12 @@ fn check(a: &[String], children: &mut Vec<Child>) -> anyhow::Result<()> {
                         }
                         let found = seen.iter().find(|v| v.name == *var || v.name == format!("${var}")).ok_or_else(|| anyhow::anyhow!("no variable {var} in the frame's scopes"))?;
                         anyhow::ensure!(found.value.contains(value.as_str()), "{var} = {}, expected {value}", found.value);
-                        let ev = wait(client.request("evaluate", json!({ "expression": var, "frameId": top.id, "context": "watch" })), ANSWER)?;
+                        // As shown in the scopes (PHP: `$total`).
+                        let name = found.name.clone();
+                        let ev = wait(client.request("evaluate", json!({ "expression": name, "frameId": top.id, "context": "watch" })), ANSWER)?;
                         let shown = ev["result"].as_str().unwrap_or_default();
-                        eprintln!("· evaluate {var} → {shown}");
-                        anyhow::ensure!(shown.contains(value.as_str()), "evaluate {var} gave {shown}, expected {value}");
+                        eprintln!("· evaluate {name} → {shown}");
+                        anyhow::ensure!(shown.contains(value.as_str()), "evaluate {name} gave {shown}, expected {value}");
                         checked_var = true;
                         wait(client.request("next", json!({ "threadId": tid })), ANSWER)?;
                     }

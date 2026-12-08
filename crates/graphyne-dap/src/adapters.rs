@@ -806,7 +806,7 @@ fn native(file: &Path, dir: &Path, title: &str, lang: LanguageId, progress: &dyn
             name: "gdb",
             adapter_id: "gdb",
             program: gdb,
-            args: vec!["-i".into(), "dap".into()],
+            args: vec!["-q".into(), "-i".into(), "dap".into()],
             env: Vec::new(),
             transport: Transport::Stdio,
             cwd: dir.to_path_buf(),

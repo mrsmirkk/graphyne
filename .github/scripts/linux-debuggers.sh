@@ -62,7 +62,7 @@ while IFS='|' read -r lang file line tools; do
   log="$work/logs/$lang.log"
   echo "== $lang"
   start=$(date +%s)
-  timeout 900 "$check" "$case_dir" "$work/src/$file" "$line" total 42 graphyne-dap-ok >"$log" 2>&1
+  DAP_CHECK_VERBOSE=1 GRAPHYNE_DAP_TRACE=1 timeout 900 "$check" "$case_dir" "$work/src/$file" "$line" total 42 graphyne-dap-ok >"$log" 2>&1
   code=$?
   took=$(( $(date +%s) - start ))
   adapter=$(sed -n 's/^· adapter \([^ ]*\).*/\1/p' "$log" | head -n1)
@@ -75,8 +75,12 @@ while IFS='|' read -r lang file line tools; do
     [ -z "$reason" ] && reason="exit code $code"
     echo "   FAIL ($adapter, ${took} s): $reason"
     echo "| $lang | ❌ ${reason//|/\\|} | $adapter | ${took} s |" >>"$summary"
-    echo "----- $lang log (last 60 lines) -----"
-    tail -n 60 "$log"
+    echo "----- $lang log (last 80 lines; the whole one is in the artifact) -----"
+    tail -n 80 "$log" | cut -c1-400
+    if [ -d "$GRAPHYNE_STATE_DIR/adapters" ]; then
+      echo "----- adapters folder -----"
+      find "$GRAPHYNE_STATE_DIR/adapters" -maxdepth 4 \( -path '*/node_modules' -prune -o -print \) | sed "s|$GRAPHYNE_STATE_DIR/||" | head -n 60
+    fi
     echo "-----"
   fi
 done <<<"$cases"
