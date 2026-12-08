@@ -112,7 +112,6 @@ if (Alive $p "First start (Welcome)") {
 }
 if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 Start-Sleep -Seconds 1
-Report "Data folder" (Test-Path "$env:APPDATA\Graphyne") "%APPDATA%\Graphyne $(if (Test-Path "$env:APPDATA\Graphyne") { 'created' } else { 'missing' })"
 
 # 2. A project window, Go to File, the terminal, Run, Settings, Plugins.
 $p = Start-Graphyne "project" @("`"$demo`"")
@@ -150,6 +149,11 @@ if (Alive $p "Project window") {
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 }
 Start-Sleep -Seconds 1
+
+# The project's layout and the session are kept in %APPDATA%\Graphyne (Welcome alone writes nothing).
+$data = "$env:APPDATA\Graphyne"
+$kept = (Get-ChildItem $data -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($data.Length + 1) }) -join ", "
+Report "Data folder" ((Test-Path "$data\session.json")) "%APPDATA%\Graphyne: $kept"
 
 # 3. A start without arguments reopens the project with its tabs.
 $p = Start-Graphyne "reopen"
