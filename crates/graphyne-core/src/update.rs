@@ -41,6 +41,11 @@ fn package_suffix() -> Option<&'static str> {
     }
 }
 
+/// This computer has a package Graphyne can download and put over itself.
+pub fn can_update_itself() -> bool {
+    package_suffix().is_some()
+}
+
 pub fn exe_name() -> &'static str {
     if cfg!(windows) { "graphyne.exe" } else { "graphyne" }
 }

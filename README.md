@@ -8,6 +8,7 @@ tool and LuaJIT extensions built in.**
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
 ![Linux: preview](https://img.shields.io/badge/Linux%20x64-preview-FCC624)
+![macOS: preview](https://img.shields.io/badge/macOS-preview-999999)
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange)
 [![Latest release](https://img.shields.io/github/v/release/mrsmirkk/graphyne?include_prereleases&label=release)](https://github.com/mrsmirkk/graphyne/releases)
 [![CI](https://github.com/mrsmirkk/graphyne/actions/workflows/ci.yml/badge.svg)](https://github.com/mrsmirkk/graphyne/actions/workflows/ci.yml)
@@ -24,8 +25,9 @@ single portable `.exe`.
 
 > **Early alpha.** Graphyne is usable for everyday editing, running and debugging, but it is
 > young: it is developed and tested on Windows 10/11, and some planned features are missing
-> (see [Roadmap](#roadmap)). A **Linux (x64) build is a preview**: CI builds it, runs the tests
-> and starts it on a virtual screen, but it hasn't been used on a real Linux desktop yet.
+> (see [Roadmap](#roadmap)). **Linux (x64) and macOS (Apple Silicon and Intel) builds are
+> previews**: CI builds them, runs the tests, debugs a program in every language and starts the
+> IDE on a screen, but they haven't been used on a real Linux desktop or Mac yet.
 > Bug reports and ideas are very welcome.
 
 ## Contents
@@ -60,7 +62,8 @@ single portable `.exe`.
   history of a file or of a few lines, tags, interactive rebase.
 - **Databases built in** — SQLite, PostgreSQL and MySQL / MariaDB: a schema browser, an SQL
   console, a fast data grid with editing, export and CSV import, SSH tunnels; passwords stay in
-  the system's credential store (the Windows Credential Manager; the Secret Service on Linux).
+  the system's credential store (the Windows Credential Manager; the macOS Keychain; the Secret
+  Service on Linux).
 - **HTTP client** — requests written in `.http` files, sent with ▶ or `Ctrl+Enter` from the
   editor; the answer beside them, environments for `{{variables}}`. The files are highlighted,
   complete variables, methods and headers, and underline a variable defined nowhere.
@@ -475,7 +478,8 @@ single portable `.exe`.
 Planned, roughly in this order:
 
 - [ ] **Linux**: try the preview build on real desktops (GNOME and KDE, Wayland and X11).
-- [ ] **macOS** build (GPUI supports it; Graphyne isn't tested there yet).
+- [ ] **macOS**: try the preview build on a real Mac; updates from inside the app (on macOS
+  a new version is downloaded by hand for now).
 
 Have an idea? Open an issue.
 
@@ -501,6 +505,15 @@ over the copy you run (your settings live elsewhere and plugins you installed st
 now** saves your files and reopens your projects in the new version. **Check for Updates…** is in
 the ☰ menu; Settings → Startup turns the automatic check off. A copy built from source (running
 from `target/`) only points to the release.
+
+**macOS (preview):** download `Graphyne-<version>-macos-arm64.zip` (Apple Silicon) or
+`…-macos-x64.zip` (Intel), unpack it and move `Graphyne.app` to Applications. The app isn't
+notarized by Apple, so the first start is refused ("Apple could not verify…"): open **System
+Settings → Privacy & Security** and click **Open Anyway** next to Graphyne (or, in Terminal,
+`xattr -dr com.apple.quarantine /Applications/Graphyne.app`). Shortcuts use Cmd where Windows
+uses Ctrl (Quick Documentation is F1, as Cmd+Q quits). Graphyne keeps its data in
+`~/Library/Application Support/Graphyne`, extensions and their settings in `~/.config/graphyne`,
+passwords in the Keychain. macOS 11 or newer.
 
 **Requirements:** Windows 10 or 11 (x64) with a DirectX 11 GPU. JetBrains Mono and Inter fonts are
 used when installed (otherwise Cascadia Mono / Segoe UI). For language features, run and debug,
@@ -653,6 +666,13 @@ the application menu. The *Linux package* workflow in Actions builds the same pa
 22.04 (glibc 2.35 or newer). It also runs under WSLg on Windows 11 (checked on Ubuntu 24.04 with
 `mesa-vulkan-drivers`, `gnome-keyring` and `xdg-desktop-portal-gtk`).
 
+**Prerequisites (macOS, preview):** Rust 1.88 or newer and Xcode (GPUI compiles its Metal
+shaders with it; on Xcode 26 also `xcodebuild -downloadComponent MetalToolchain`).
+`cargo build --release` gives `target/release/graphyne`; `packaging/package-macos.sh arm64`
+(or `x64`, with `brew install librsvg` for the icon) builds `Graphyne.app` and
+`dist/Graphyne-<version>-macos-<arch>.zip`, signed ad hoc only. The *macOS package* workflow in
+Actions builds both.
+
 ## Project layout
 
 | Path | What it is |
@@ -670,7 +690,7 @@ the application menu. The *Linux package* workflow in Actions builds the same pa
 | [`third_party/xattr`](third_party/xattr) | xattr 0.2.3 (needed by GPUI on Linux), fixed to build with today's libc ([what changed](third_party/xattr/GRAPHYNE-CHANGES.md)). |
 | [`extensions`](extensions) | Example extensions (Nord theme, Zig language). |
 | [`assets`](assets) | App icon and UI / file icons. |
-| [`packaging`](packaging) | Release scripts (Windows zip, Linux tar.gz) and the user guide shipped in them. |
+| [`packaging`](packaging) | Release scripts (Windows zip, Linux tar.gz, macOS app) and the user guide shipped in them. |
 
 ## License
 

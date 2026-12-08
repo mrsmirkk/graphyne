@@ -91,6 +91,16 @@ pub fn check_now(cx: &mut App) {
 
 impl Updater {
     fn check(&mut self, manual: bool, cx: &mut Context<Self>) {
+        // No package Graphyne can put in place here (macOS for now): only Check for Updates
+        // says so, the automatic check stays quiet.
+        if !update::can_update_itself() {
+            if manual {
+                self.phase = Phase::Failed("Graphyne can't update itself on this system yet: download the new version from the Releases page on GitHub.".into());
+                self.card = true;
+                cx.notify();
+            }
+            return;
+        }
         match &self.phase {
             // Busy, or already found / installed: a manual check just shows that again.
             Phase::Checking | Phase::Downloading(_) | Phase::Ready(_) | Phase::Available(_) if manual => {

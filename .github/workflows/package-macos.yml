@@ -5,8 +5,6 @@ name: macOS package
 
 on:
   workflow_dispatch:
-  push:
-    branches: [linux-live]
 
 env:
   CARGO_TERM_COLOR: always
