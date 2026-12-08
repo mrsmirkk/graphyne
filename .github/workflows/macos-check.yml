@@ -1,0 +1,39 @@
+# Temporary: macOS build and tests on pushes to linux-live, while the port is under way.
+name: macOS check
+
+on:
+  push:
+    branches: [linux-live]
+  workflow_dispatch:
+
+concurrency:
+  group: macos-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    name: macOS — build and tests
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun -sdk macosx metal --version || echo "no metal compiler"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        id: build
+        run: cargo build --locked --workspace --keep-going
+
+      - name: Tests
+        run: cargo test --locked --workspace --no-fail-fast
