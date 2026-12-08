@@ -466,7 +466,16 @@ impl WindowsWindow {
         let hwnd = creation_result?;
         __mark("CreateWindowExW");
 
-        register_drag_drop(&this)?;
+        // Graphyne: OLE's drop target (several ms the first time) is registered from the
+        // foreground executor once the window is open; a window closed before then isn't.
+        let drop_target = this.clone();
+        this.executor
+            .spawn(async move {
+                if unsafe { IsWindow(Some(drop_target.hwnd)) }.as_bool() {
+                    register_drag_drop(&drop_target).log_err();
+                }
+            })
+            .detach();
         __mark("register_drag_drop");
         configure_dwm_dark_mode(hwnd, appearance);
         __mark("dark mode");

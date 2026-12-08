@@ -93,9 +93,12 @@ impl DirectWritePrepared {
             GetUserDefaultLocaleName(&mut locale_vec);
             let locale = String::from_utf16_lossy(&locale_vec);
             let text_renderer = Arc::new(TextRendererWrapper::new(&locale));
+            // Graphyne: no check for updates at start-up (it compares the font cache with the
+            // fonts folder: tens of ms); a font not found later refreshes the collection
+            // with the check (`update_system_font_collection`).
             let system_font_collection = {
                 let mut result = std::mem::zeroed();
-                factory.GetSystemFontCollection(false, &mut result, true)?;
+                factory.GetSystemFontCollection(false, &mut result, false)?;
                 result.unwrap()
             };
             let custom_font_set = builder.CreateFontSet()?;

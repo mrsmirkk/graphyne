@@ -67,7 +67,6 @@ pub fn run() {
     if graphyne_dap::bridge::serve_if_asked() {
         return;
     }
-    graphyne_git::init();
     let started = std::time::Instant::now();
     let trace = std::env::var_os("GRAPHYNE_STARTUP_TRACE").is_some();
     let mark = move |stage: &str| {
@@ -75,6 +74,9 @@ pub fn run() {
             eprintln!("graphyne: {stage:<28} {:>7.1} ms", started.elapsed().as_secs_f64() * 1000.0);
         }
     };
+    // libgit2's global init looks for Git's install folders (several ms): on its own thread,
+    // since the first repository lookup comes after the window opens.
+    std::thread::spawn(graphyne_git::init);
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
         // Warnings and errors say where they come from (gpui's `log_err` records the caller).
         .format(|buf, record| {
@@ -88,6 +90,7 @@ pub fn run() {
             writeln!(buf, "[{} {} {}] {}{at}", buf.timestamp(), record.level(), record.target(), record.args())
         })
         .init();
+    mark("logger");
     // The first argument is the project folder; `--reopen-session` (a restart after an update)
     // reopens the session's projects even when Settings says to start with Welcome.
     let first_arg = std::env::args().nth(1);

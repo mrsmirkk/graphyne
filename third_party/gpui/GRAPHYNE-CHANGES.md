@@ -75,6 +75,13 @@ from `Cargo.toml`. Everything else is unchanged except:
 - `src/platform/linux/wayland/window.rs` — a frame callback that arrived just after a window
   closed (its surface destroyed, the client not yet told) ran the app's frame code for a
   window it had removed: "window not found" was logged twice. Such a frame is skipped.
+- `src/platform/windows/direct_write.rs` — start-up asked DirectWrite for the system font
+  collection with `checkForUpdates` on, which compares its font cache with the fonts folder
+  (about 70 ms, on the critical path). It is asked without the check; a font not found later
+  still refreshes the collection with it (`update_system_font_collection`).
+- `src/platform/windows/window.rs` — `RegisterDragDrop` (several ms the first time, while OLE
+  loads) ran before the window was shown. It runs on the foreground executor once the
+  window is open; a window closed before then isn't registered.
 
 To update gpui: copy the new release over this folder (minus `examples/`, `docs/`), drop the
 `[[example]]` tables again and re-apply the changes above.
