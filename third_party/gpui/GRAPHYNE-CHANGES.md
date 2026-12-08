@@ -69,6 +69,12 @@ from `Cargo.toml`. Everything else is unchanged except:
   combined width and centred across the seam. Displays are now the screen's RandR 1.5
   monitors (ids above `0x1000` encode the screen and the monitor; the primary monitor is
   the primary display), and the whole screen only when RandR can't list them.
+- `src/platform/linux/x11/window.rs` — the fallback to the window manager's frame was logged
+  as "no compositor present" even with a compositor (WSLg's has one, but no
+  `_GTK_FRAME_EXTENTS`); the message names both conditions.
+- `src/platform/linux/wayland/window.rs` — a frame callback that arrived just after a window
+  closed (its surface destroyed, the client not yet told) ran the app's frame code for a
+  window it had removed: "window not found" was logged twice. Such a frame is skipped.
 
 To update gpui: copy the new release over this folder (minus `examples/`, `docs/`), drop the
 `[[example]]` tables again and re-apply the changes above.

@@ -19,6 +19,7 @@ use graphyne_terminal::{KeyInput, SelectionKind, SpawnOptions, TerminalSnapshot,
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 fn link_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -47,6 +48,9 @@ pub struct TerminalView {
     pub error: Option<String>,
     cwd: PathBuf,
     pending_input: Vec<u8>,
+    /// The shell reads what is sent now (see `TerminalState::ready_for_typeahead`); until then
+    /// sent text waits in `pending_input`.
+    shell_ready: bool,
     /// The user typed or pasted something here (the tab is in use: never restarted for them).
     pub typed: bool,
     layout: Option<TermLayout>,
@@ -83,9 +87,6 @@ impl TerminalView {
             let wakeups = state.wakeups();
             let ok = this
                 .update(cx, |this, cx| {
-                    if !this.pending_input.is_empty() {
-                        state.input(&std::mem::take(&mut this.pending_input));
-                    }
                     this.state = Some(state.clone());
                     cx.notify();
                 })
@@ -93,6 +94,23 @@ impl TerminalView {
             if !ok {
                 return;
             }
+            // Text sent before the shell reads a line (Run's command line) waits for it, or the
+            // terminal and the shell would both echo it.
+            let typeahead = state.clone();
+            let view = this.clone();
+            cx.spawn(async move |cx| {
+                while !typeahead.ready_for_typeahead() {
+                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                }
+                view.update(cx, |this, _| {
+                    this.shell_ready = true;
+                    if !this.pending_input.is_empty() {
+                        typeahead.input(&std::mem::take(&mut this.pending_input));
+                    }
+                })
+                .ok();
+            })
+            .detach();
             while wakeups.recv_async().await.is_ok() {
                 let alive = this
                     .update(cx, |this, cx| {
@@ -113,6 +131,7 @@ impl TerminalView {
             error: None,
             cwd,
             pending_input: Vec::new(),
+            shell_ready: false,
             typed: false,
             layout: None,
             last_snapshot: None,
@@ -123,8 +142,8 @@ impl TerminalView {
 
     pub fn send_text(&mut self, text: &str) {
         match &self.state {
-            Some(state) => state.input(text.as_bytes()),
-            None => self.pending_input.extend_from_slice(text.as_bytes()),
+            Some(state) if self.shell_ready => state.input(text.as_bytes()),
+            _ => self.pending_input.extend_from_slice(text.as_bytes()),
         }
     }
 

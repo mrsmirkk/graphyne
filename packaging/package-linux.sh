@@ -18,6 +18,9 @@ rm -rf "$out"
 mkdir -p "$out"
 
 install -m 755 target/release/graphyne "$out/graphyne"
+# The release profile drops the debug info but keeps the symbol table (as the Windows .exe
+# doesn't, its symbols being in a .pdb): the package needs neither.
+strip "$out/graphyne"
 cp packaging/README.md LICENSE "$out/"
 cp assets/app-icon/graphyne-256.png "$out/graphyne.png"
 install -m 755 packaging/linux/install-desktop-entry.sh "$out/install-desktop-entry.sh"

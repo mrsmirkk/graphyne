@@ -25,6 +25,9 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::time::Duration;
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rgb {
@@ -359,7 +362,13 @@ pub struct TerminalState {
     exited: Arc<AtomicBool>,
     wakeups: flume::Receiver<()>,
     shell_name: String,
+    started: Instant,
 }
+
+/// How long text typed ahead waits for the shell's line editor (see
+/// [`TerminalState::ready_for_typeahead`]): a shell without one never turns the echo off.
+#[cfg(unix)]
+const TYPEAHEAD_WAIT: Duration = Duration::from_secs(3);
 
 impl TerminalState {
     pub fn spawn(opts: SpawnOptions) -> Result<Self> {
@@ -462,6 +471,7 @@ impl TerminalState {
             exited,
             wakeups: rx,
             shell_name,
+            started: Instant::now(),
         })
     }
 
@@ -478,6 +488,32 @@ impl TerminalState {
     }
     pub fn has_exited(&self) -> bool {
         self.exited.load(Ordering::SeqCst)
+    }
+
+    /// Whether text written now reaches the shell's line editor. On Unix a shell with line
+    /// editing (bash, zsh, fish) turns the terminal's own echo off when it reads a line; text
+    /// written before that is echoed by the terminal and then again by the shell, so Run's
+    /// command line showed twice. Windows consoles don't echo ahead of a read.
+    pub fn ready_for_typeahead(&self) -> bool {
+        #[cfg(unix)]
+        {
+            if self.has_exited() || self.started.elapsed() > TYPEAHEAD_WAIT {
+                return true;
+            }
+            let Some(fd) = self.master.lock().as_raw_fd() else { return true };
+            // SAFETY: `fd` is the open pty master (its termios are the terminal's); tcgetattr
+            // only fills in `t`.
+            let mut t: libc::termios = unsafe { std::mem::zeroed() };
+            if unsafe { libc::tcgetattr(fd, &mut t) } != 0 {
+                return true;
+            }
+            t.c_lflag & libc::ECHO == 0
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = self.started;
+            true
+        }
     }
     /// Colours in use (they follow the theme, see [`set_light_palette`]).
     pub fn palette(&self) -> Palette {
@@ -815,6 +851,36 @@ mod tests {
         assert_eq!(key_to_bytes(KeyInput { ctrl: true, ..k("c", None) }, false), Some(vec![3]));
         assert_eq!(key_to_bytes(k("a", Some("a")), false), Some(b"a".to_vec()));
         assert_eq!(key_to_bytes(KeyInput { ctrl: true, ..k("right", None) }, false), Some(b"\x1b[1;5C".to_vec()));
+    }
+
+    /// Run's command line showed twice on Linux: written before bash's line editor was up, it
+    /// was echoed by the terminal and then by bash.
+    #[cfg(unix)]
+    #[test]
+    fn typeahead_waits_for_the_line_editor() {
+        if !in_path("bash") {
+            return;
+        }
+        let args = vec!["--norc".into(), "--noprofile".into(), "-i".into()];
+        let opts = SpawnOptions { cwd: std::env::temp_dir(), command: Some(("bash".into(), args)), env: vec![], path_prepend: vec![], cols: 80, rows: 24 };
+        let state = TerminalState::spawn(opts).unwrap();
+        let start = Instant::now();
+        while !state.ready_for_typeahead() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(start.elapsed() < TYPEAHEAD_WAIT, "bash's line editor never turned the echo off");
+        state.input(b"echo graphyne-$((40+2))\r");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let text = loop {
+            let text = state.snapshot().row_text.join("\n");
+            if text.contains("graphyne-42") || Instant::now() > deadline {
+                break text;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(text.contains("graphyne-42"), "{text}");
+        assert_eq!(text.matches("echo graphyne-$((40+2))").count(), 1, "{text}");
+        state.kill();
     }
 
     #[test]

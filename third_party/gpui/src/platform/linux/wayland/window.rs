@@ -361,6 +361,11 @@ impl WaylandWindowStatePtr {
 
     pub fn frame(&self) {
         let mut state = self.state.borrow_mut();
+        // The last frame of a window that was just closed: its surface is destroyed and the
+        // app no longer knows the window ("window not found" twice in the log).
+        if !state.surface.is_alive() {
+            return;
+        }
         state.surface.frame(&state.globals.qh, state.surface.id());
         state.resize_throttle = false;
         drop(state);
