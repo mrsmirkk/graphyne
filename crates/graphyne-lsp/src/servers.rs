@@ -197,6 +197,22 @@ pub fn asks_for_diagnostics(server: &str) -> bool {
     server == "roslyn-ls"
 }
 
+/// SchemaStore schemas of common TOML files, for taplo: keys are regular expressions over the
+/// document's URI, as in Even Better TOML's `schema.associations`.
+const TOML_SCHEMAS: &[(&str, &str)] = &[
+    (r"(^|/)Cargo\.toml$", "https://json.schemastore.org/cargo.json"),
+    (r"(^|/)pyproject\.toml$", "https://json.schemastore.org/pyproject.json"),
+    (r"(^|/)\.?rustfmt\.toml$", "https://json.schemastore.org/rustfmt.json"),
+    (r"(^|/)\.?ruff\.toml$", "https://json.schemastore.org/ruff.json"),
+];
+
+/// taplo's settings (section `evenBetterToml`): the schemas above instead of SchemaStore's
+/// catalog, which taplo 0.10.0 can't read.
+pub fn taplo_settings() -> serde_json::Value {
+    let associations: serde_json::Map<String, serde_json::Value> = TOML_SCHEMAS.iter().map(|(file, url)| (file.to_string(), (*url).into())).collect();
+    serde_json::json!({ "schema": { "enabled": true, "catalogs": [], "associations": associations } })
+}
+
 fn plain(spec: &ServerSpec, program: PathBuf) -> Launch {
     Launch { program, args: spec.args.iter().map(|a| a.to_string()).collect(), env: Vec::new(), init_options: None }
 }
@@ -275,6 +291,17 @@ fn typescript_exe(package: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taplo_gets_schemas_for_common_files() {
+        let settings = taplo_settings();
+        let associations = settings["schema"]["associations"].as_object().unwrap();
+        let schema_of = |uri: &str| associations.iter().find(|(re, _)| regex::Regex::new(re).unwrap().is_match(uri)).map(|(_, url)| url.as_str().unwrap().to_string());
+        assert_eq!(schema_of("file:///d%3A/work/app/Cargo.toml").as_deref(), Some("https://json.schemastore.org/cargo.json"));
+        assert_eq!(schema_of("file:///home/me/app/.rustfmt.toml").as_deref(), Some("https://json.schemastore.org/rustfmt.json"));
+        assert_eq!(schema_of("file:///home/me/app/NotCargo.toml"), None);
+        assert_eq!(settings["schema"]["catalogs"], serde_json::json!([]));
+    }
 
     fn package(dir: &Path, version: &str, nested: bool) {
         std::fs::create_dir_all(dir).unwrap();

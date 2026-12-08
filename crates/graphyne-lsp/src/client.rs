@@ -205,6 +205,10 @@ impl LspClient {
                                                 (Some("python.analysis"), _) => json!({ "diagnosticMode": "workspace" }),
                                                 // vscode-css-language-server reads `lint` from it and fails on null.
                                                 (Some("css" | "scss" | "less"), _) => json!({}),
+                                                // taplo (TOML) can't read SchemaStore's current catalog (0.10.0:
+                                                // "data did not match any variant of untagged enum SchemaCatalog")
+                                                // and is left without schemas: name the common files' schemas.
+                                                (Some("evenBetterToml"), _) => crate::servers::taplo_settings(),
                                                 _ => Value::Null,
                                             })
                                             .collect(),

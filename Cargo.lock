@@ -2802,6 +2802,7 @@ dependencies = [
  "log",
  "lsp-types",
  "parking_lot",
+ "regex",
  "ropey",
  "serde_json",
 ]
