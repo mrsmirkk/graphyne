@@ -31,10 +31,10 @@ jobs:
           mkdir -p "$d"
           printf '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n' > "$d/Cargo.toml"
           if [ "$RUNNER_OS" = Linux ]; then
-            RUST_LOG=debug timeout 300 target/debug/examples/lsp_probe bash "$d" "$d/Cargo.toml" 3 2 -c "taplo lsp stdio 2>$RUNNER_TEMP/taplo.log" 2>&1 | grep -v '^Error: textDocument/inlayHint' | tail -n 40
+            RUST_LOG=debug timeout 300 target/debug/examples/lsp_probe bash "$d" "$d/Cargo.toml" 3 2 -c "taplo lsp stdio 2>$RUNNER_TEMP/taplo.log" 2>&1 | tail -n 40 || true
             echo "----- taplo's log -----"
-            grep -iE "schema|catalog|error|warn|associat" "$RUNNER_TEMP/taplo.log" | cut -c1-300 | head -n 60
+            grep -iE "schema|catalog|error|warn|associat|config" "$RUNNER_TEMP/taplo.log" | cut -c1-300 | head -n 80 || true
           else
             d="$(cygpath -w "$d")"
-            timeout 300 target/debug/examples/lsp_probe taplo "$d" "$d/Cargo.toml" 3 2 lsp stdio 2>&1 | grep -v '^Error: textDocument/inlayHint' | tail -n 40
+            timeout 300 target/debug/examples/lsp_probe taplo "$d" "$d/Cargo.toml" 3 2 lsp stdio 2>&1 | tail -n 40 || true
           fi

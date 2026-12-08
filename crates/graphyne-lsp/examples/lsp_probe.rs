@@ -65,8 +65,10 @@ fn main() -> anyhow::Result<()> {
     let completion = block_on(client.request("textDocument/completion", pos.clone()))?;
     let (incomplete, items) = model::parse_completions(&completion);
     println!("completion: incomplete={incomplete} {} items, first: {:?}", items.len(), items.iter().take(5).map(|i| &i.label).collect::<Vec<_>>());
-    let hints = block_on(client.request("textDocument/inlayHint", json!({ "textDocument": { "uri": uri }, "range": { "start": {"line":0,"character":0}, "end": {"line":200,"character":0} } })))?;
-    println!("inlay hints: {:?}", model::parse_inlay_hints(&hints).iter().map(|h| (h.pos.line, h.label.clone())).collect::<Vec<_>>());
+    match block_on(client.request("textDocument/inlayHint", json!({ "textDocument": { "uri": uri }, "range": { "start": {"line":0,"character":0}, "end": {"line":200,"character":0} } }))) {
+        Ok(hints) => println!("inlay hints: {:?}", model::parse_inlay_hints(&hints).iter().map(|h| (h.pos.line, h.label.clone())).collect::<Vec<_>>()),
+        Err(e) => println!("inlay hints: {e:#}"),
+    }
     client.shutdown();
     Ok(())
 }
