@@ -142,7 +142,11 @@ pub fn parse_workspace_edit(v: &Value) -> Vec<FileEdits> {
 }
 
 pub fn parse_hover(v: &Value) -> Option<String> {
-    markup_to_markdown(&v["contents"])
+    // kotlin-language-server answers a symbol it can't resolve with a code block of `null`.
+    markup_to_markdown(&v["contents"]).filter(|md| {
+        let code: Vec<&str> = md.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("```")).collect();
+        code != ["null"]
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -368,6 +372,14 @@ pub fn kind_badge(kind: u8) -> (&'static str, u32) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_hover_of_null_is_no_hover() {
+        let null = json!({ "contents": { "kind": "markdown", "value": "```kotlin\nnull\n```" } });
+        assert_eq!(parse_hover(&null), None);
+        let real = json!({ "contents": { "kind": "markdown", "value": "```kotlin\nval total: Int\n```" } });
+        assert!(parse_hover(&real).is_some_and(|md| md.contains("val total")));
+    }
 
     #[test]
     fn completion_with_auto_import() {

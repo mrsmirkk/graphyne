@@ -721,7 +721,7 @@ fn python(file: &Path, dir: &Path, title: &str, root: &Path, progress: &dyn Fn(&
 /// lldb-dap (stdio) or CodeLLDB (TCP).
 /// lldb-dap (LLVM) or CodeLLDB on PATH, else Graphyne's CodeLLDB (downloaded on first use).
 fn lldb_adapter(progress: &dyn Fn(&str)) -> Result<(&'static str, PathBuf, Vec<String>, Transport), String> {
-    if let Some(p) = which("lldb-dap").or_else(|| which("lldb-vscode")) {
+    if let Some(p) = which("lldb-dap").or_else(|| which("lldb-vscode")).filter(|p| lldb_dap_starts(p)) {
         return Ok(("lldb-dap", p, Vec::new(), Transport::Stdio));
     }
     let p = match which("codelldb") {
@@ -733,6 +733,16 @@ fn lldb_adapter(progress: &dyn Fn(&str)) -> Result<(&'static str, PathBuf, Vec<S
     // The console evaluates expressions (`p.x + p.y`), not LLDB commands.
     let settings = json!({ "showDisassembly": "never", "consoleMode": "evaluate" }).to_string();
     Ok(("codelldb", p, vec!["--port".into(), port.to_string(), "--settings".into(), settings], Transport::Tcp { port }))
+}
+
+/// lldb-dap runs at all: LLVM's Windows build needs the Python DLL its LLDB was built with and,
+/// without it, exits at once and silently (then Graphyne's CodeLLDB is used instead).
+fn lldb_dap_starts(p: &Path) -> bool {
+    hidden_command(&p.to_string_lossy())
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success() || String::from_utf8_lossy(&out.stdout).to_ascii_uppercase().contains("USAGE"))
 }
 
 /// `cargo build --message-format=json` and pick the produced binary.

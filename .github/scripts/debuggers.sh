@@ -11,9 +11,10 @@ check="$(realpath "$1")"
 fixtures="$(realpath "$2")"
 shift 2
 
-# Paths for the programs themselves: C:/… under Git Bash.
+# Paths for the programs themselves: C:\… under Git Bash, as the IDE has them (netcoredbg
+# binds no breakpoint given C:/…).
 native() {
-  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
+  if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi
 }
 
 work="${RUNNER_TEMP:-/tmp}/graphyne-debuggers"
@@ -61,7 +62,10 @@ while IFS='|' read -r lang file line tools vars; do
   for t in $tools; do
     found=""
     for alt in ${t//\// }; do
-      command -v "$alt" >/dev/null 2>&1 && found=1
+      # Windows: scala-cli.bat and the like.
+      for name in "$alt" "$alt.bat" "$alt.cmd"; do
+        command -v "$name" >/dev/null 2>&1 && found=1
+      done
     done
     [ -n "$found" ] || missing="$missing $t"
   done
