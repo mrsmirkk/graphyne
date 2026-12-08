@@ -338,7 +338,19 @@ impl DapClient {
         for (k, v) in env {
             cmd.env(k, v);
         }
+        // Unix: stdin and stdout are one socket, as VS Code (libuv) gives adapters; lua-debug
+        // peeks at its input with recvfrom and never reads a pipe.
+        #[cfg(unix)]
+        let mut socket = None;
         if matches!(transport, Transport::Stdio) {
+            #[cfg(unix)]
+            {
+                let (ours, theirs) = std::os::unix::net::UnixStream::pair().context("socket pair for the adapter")?;
+                let theirs = std::os::fd::OwnedFd::from(theirs);
+                cmd.stdin(Stdio::from(theirs.try_clone()?)).stdout(Stdio::from(theirs));
+                socket = Some(ours);
+            }
+            #[cfg(not(unix))]
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
         } else {
             cmd.stdin(Stdio::null()).stdout(Stdio::piped());
@@ -349,6 +361,8 @@ impl DapClient {
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         let mut child = cmd.spawn().with_context(|| format!("starting debug adapter {}", program.display()))?;
+        // Close our copies of the adapter's ends: its exit must end the stream.
+        drop(cmd);
         #[cfg(windows)]
         graphyne_core::process::end_with_graphyne(&child);
 
@@ -366,6 +380,12 @@ impl DapClient {
             Transport::Stdio => None,
         };
         let (reader, writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) = match transport {
+            #[cfg(unix)]
+            Transport::Stdio => {
+                let ours = socket.take().context("no socket")?;
+                (Box::new(ours.try_clone()?), Box::new(ours))
+            }
+            #[cfg(not(unix))]
             Transport::Stdio => (Box::new(child.stdout.take().context("no stdout")?), Box::new(child.stdin.take().context("no stdin")?)),
             Transport::Tcp { port } | Transport::Terminal { port } => {
                 let stream = connect_tcp(port, Duration::from_secs(10))?;
