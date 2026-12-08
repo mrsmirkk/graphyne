@@ -264,7 +264,12 @@ fn check(a: &[String], children: &mut Vec<Child>) -> anyhow::Result<()> {
     client.kill();
     anyhow::ensure!(checked_var, "never stopped at the breakpoint");
     anyhow::ensure!(stepped_to.is_some(), "the step didn't stop");
-    anyhow::ensure!(output.text().contains(expected_output.as_str()), "the program's output has no {expected_output:?}");
+    if !output.text().contains(expected_output.as_str()) {
+        // CodeLLDB on Windows puts the program on a console of its own (its launcher needs a
+        // real terminal, as in the IDE's terminal tab); here there is only a pipe.
+        anyhow::ensure!(std::env::var_os("DAP_CHECK_OUTPUT_OPTIONAL").is_some(), "the program's output has no {expected_output:?}");
+        eprintln!("· the program's output wasn't checked (it needs a real terminal here)");
+    }
     eprintln!("· done in {:.1} s", started.elapsed().as_secs_f32());
     Ok(())
 }

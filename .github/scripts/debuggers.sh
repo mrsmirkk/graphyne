@@ -78,14 +78,20 @@ while IFS='|' read -r lang file line tools vars; do
   log="$work/logs/$lang.log"
   echo "== $lang"
   start=$(date +%s)
+  # CodeLLDB's launcher on Windows needs a real console for the program's output.
+  case "$(uname -s)/$lang" in
+    MINGW*/rust | MINGW*/c-lldb) vars="$vars DAP_CHECK_OUTPUT_OPTIONAL=1" ;;
+  esac
   # shellcheck disable=SC2086 # $vars: NAME=value words
   env DAP_CHECK_VERBOSE=1 GRAPHYNE_DAP_TRACE=1 $vars timeout 900 "$check" "$(native "$case_dir")" "$(native "$work/src/$file")" "$line" total 42 graphyne-dap-ok >"$log" 2>&1
   code=$?
   took=$(( $(date +%s) - start ))
   adapter=$(sed -n 's/^· adapter \([^ ]*\).*/\1/p' "$log" | head -n1)
   if [ $code -eq 0 ] && grep -q '^PASS' "$log"; then
-    echo "   PASS ($adapter, ${took} s)"
-    echo "| $lang | ✅ passed | $adapter | ${took} s |" >>"$summary"
+    note=""
+    grep -q "output wasn't checked" "$log" && note=" (program output not checked)"
+    echo "   PASS ($adapter, ${took} s)$note"
+    echo "| $lang | ✅ passed$note | $adapter | ${took} s |" >>"$summary"
   else
     failed=$((failed + 1))
     reason=$(grep '^FAIL' "$log" | head -n1)
