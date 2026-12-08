@@ -133,7 +133,10 @@ if (Alive $p "Project window") {
     Keys "+{F10}" 8000
     Shot "04-run"
     Report "Run hello.py (Shift+F10)" (Alive $p "Run") "see 04-run.png"
-    # The .venv Graphyne made has the Python the status bar showed: `python` on PATH.
+    # The .venv Graphyne made has the Python the status bar showed: `python` on PATH. Making it
+    # can take a while on a busy runner ("Python: creating .venv..."), so wait for it.
+    $deadline = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $deadline -and -not (Test-Path "$demo\.venv\pyvenv.cfg")) { Start-Sleep -Seconds 1 }
     $cfg = Get-Content "$demo\.venv\pyvenv.cfg" -ErrorAction SilentlyContinue | Where-Object { $_ -match "^version" }
     $venvVersion = if ($cfg) { ($cfg -split "=")[1].Trim() } else { "" }
     $pathVersion = ((python --version) -split " ")[1]
