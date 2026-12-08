@@ -482,11 +482,13 @@ pub(crate) fn command(program: &Path) -> Command {
     cmd
 }
 
-/// A real Python 3 installation: the `py` launcher or `python` / `python3` on PATH. Each is
-/// asked for its own path, which also rules out the Microsoft Store placeholder `python.exe`
-/// (it only prints how to install Python).
+/// A real Python 3 installation: `python` on PATH (what a terminal runs), else the `py`
+/// launcher (the newest Python it knows) or `python3`. Each is asked for its own path, which
+/// also rules out the Microsoft Store placeholder `python.exe` (it only prints how to install
+/// Python). The status bar shows this Python before the project has an environment, and a new
+/// `.venv` is made from it.
 pub fn base_python() -> Option<PathBuf> {
-    let candidates: &[(&str, &[&str])] = if cfg!(windows) { &[("py", &["-3"]), ("python", &[]), ("python3", &[])] } else { &[("python3", &[]), ("python", &[])] };
+    let candidates: &[(&str, &[&str])] = if cfg!(windows) { &[("python", &[]), ("py", &["-3"]), ("python3", &[])] } else { &[("python3", &[]), ("python", &[])] };
     let on_path = || {
         if system_python_hidden() {
             return None;

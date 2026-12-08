@@ -27,7 +27,12 @@ pub fn hidden_command(program: &str) -> Command {
 /// Returns e.g. `Some("Python 3.13.7")`, or `None` if the toolchain is missing.
 pub fn probe(lang: LanguageId) -> Option<String> {
     let (program, args) = lang.info().toolchain?;
-    let output = hidden_command(program).args(args).stdin(Stdio::null()).output().ok()?;
+    // Python: the one a new .venv is made from (`python3` where there is no `python`).
+    let program = match lang {
+        LanguageId::Python => crate::python_env::base_python()?.to_string_lossy().to_string(),
+        _ => program.to_string(),
+    };
+    let output = hidden_command(&program).args(args).stdin(Stdio::null()).output().ok()?;
     let text = if output.stdout.is_empty() { output.stderr } else { output.stdout };
     let text = String::from_utf8_lossy(&text);
     let version = version_re().find(&text)?.as_str().to_string();

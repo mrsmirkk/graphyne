@@ -33,6 +33,19 @@ jobs:
       - name: Tests
         run: cargo test --locked --workspace
 
+      # The real window on the runner's desktop: a project, Go to File, Run, the terminal,
+      # Settings, Plugins, the session coming back. Screenshots: the "windows-smoke" artifact.
+      - name: Smoke test on the runner's desktop
+        shell: pwsh
+        run: ./.github/scripts/windows-release-smoke.ps1 -Exe target\debug\graphyne.exe -Out smoke
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-smoke
+          path: smoke/
+          retention-days: 7
+
   linux:
     name: Linux — build and tests
     runs-on: ubuntu-24.04

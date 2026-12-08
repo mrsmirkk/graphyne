@@ -5,7 +5,8 @@
 # Plugins, quitting and the session coming back. Results go to <out-dir>; the run fails when
 # Graphyne exits early or a step's check doesn't hold.
 #   windows-release-smoke.ps1 -Tag v0.1.0-alpha.22 -Out smoke
-param([string]$Tag = "", [string]$Out = "smoke")
+#   windows-release-smoke.ps1 -Exe target\debug\graphyne.exe -Out smoke   (a build, no download)
+param([string]$Tag = "", [string]$Out = "smoke", [string]$Exe = "")
 $ErrorActionPreference = "Stop"
 $repo = "mrsmirkk/graphyne"
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -22,6 +23,10 @@ function Report([string]$step, [bool]$ok, [string]$note = "") {
 }
 
 # ---------------------------------------------------------------- the package
+if ($Exe) {
+    $exe = Get-Item $Exe
+    $version = "build"
+} else {
 if (-not $Tag) { $Tag = (gh api "repos/$repo/releases?per_page=1" --jq ".[0].tag_name") }
 $version = $Tag.TrimStart("v")
 $name = "Graphyne-$version-windows-x64.zip"
@@ -41,6 +46,7 @@ Report "Unpack" ($null -ne $exe) $(if ($exe) { $exe.FullName.Replace($work, "<wo
 if (-not $exe) { exit 1 }
 $files = (Get-ChildItem $exe.Directory -Recurse -File | ForEach-Object { $_.FullName.Substring($exe.Directory.FullName.Length + 1) }) -join ", "
 "package: $files" | Out-File "$Out\package.txt"
+}
 
 # ---------------------------------------------------------------- driving the window
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -127,6 +133,11 @@ if (Alive $p "Project window") {
     Keys "+{F10}" 8000
     Shot "04-run"
     Report "Run hello.py (Shift+F10)" (Alive $p "Run") "see 04-run.png"
+    # The .venv Graphyne made has the Python the status bar showed: `python` on PATH.
+    $cfg = Get-Content "$demo\.venv\pyvenv.cfg" -ErrorAction SilentlyContinue | Where-Object { $_ -match "^version" }
+    $venvVersion = if ($cfg) { ($cfg -split "=")[1].Trim() } else { "" }
+    $pathVersion = ((python --version) -split " ")[1]
+    Report ".venv made from python on PATH" ($venvVersion -eq $pathVersion) ".venv $venvVersion, python on PATH $pathVersion, py -3 $(((py -3 --version) -split ' ')[1])"
 
     Keys "^j" 1500; Keys "^j" 3000
     Keys "echo graphyne-terminal-ok{ENTER}" 2500
