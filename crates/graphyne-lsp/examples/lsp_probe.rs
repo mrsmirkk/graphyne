@@ -1,4 +1,6 @@
-//! Protocol smoke test: `cargo run -p graphyne-lsp --example lsp_probe -- <server> <root> <file> <line> <col>`
+//! Protocol smoke test: `cargo run -p graphyne-lsp --example lsp_probe -- <server> <root> <file> <line> <col> [server args…]`
+//! (`LSP_PROBE_LANGUAGE`: the document's language id, `rust` by default; `LSP_PROBE_WAIT`: seconds
+//! to wait for the hover, 25 by default).
 use graphyne_lsp::convert::path_to_uri;
 use graphyne_lsp::{LspClient, ServerEvent, model};
 use serde_json::json;
@@ -40,11 +42,12 @@ fn main() -> anyhow::Result<()> {
     println!("initialized in {:?}; sync={} triggers={:?}", t.elapsed(), client.sync_kind(), client.completion_triggers());
     let text = std::fs::read_to_string(&file)?;
     let uri = path_to_uri(&file);
-    client.notify("textDocument/didOpen", json!({ "textDocument": { "uri": uri, "languageId": args.get(7).map(String::as_str).unwrap_or("rust"), "version": 1, "text": text } }));
+    client.notify("textDocument/didOpen", json!({ "textDocument": { "uri": uri, "languageId": std::env::var("LSP_PROBE_LANGUAGE").ok().or_else(|| args.get(7).cloned()).unwrap_or_else(|| "rust".into()), "version": 1, "text": text } }));
     let pos = json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": col } });
     let events = client.events();
     // Give the server time to load the project.
-    let deadline = Instant::now() + Duration::from_secs(25);
+    let wait = std::env::var("LSP_PROBE_WAIT").ok().and_then(|s| s.parse().ok()).unwrap_or(25);
+    let deadline = Instant::now() + Duration::from_secs(wait);
     while Instant::now() < deadline {
         match events.recv_timeout(Duration::from_millis(500)) {
             Ok(ServerEvent::Diagnostics { path, diagnostics, .. }) => println!("diagnostics for {}: {:?}", path.display(), diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()),
