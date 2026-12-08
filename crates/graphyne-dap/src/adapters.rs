@@ -809,8 +809,9 @@ fn native(file: &Path, dir: &Path, title: &str, lang: LanguageId, progress: &dyn
     if !out.status.success() {
         return Err(format!("{compiler} failed:\n{}", String::from_utf8_lossy(&out.stderr)));
     }
-    // GDB ≥ 14 built with Python speaks DAP; otherwise LLDB.
-    if let Some(gdb) = which("gdb").filter(|g| gdb_speaks_dap(g)) {
+    // GDB ≥ 14 built with Python speaks DAP; otherwise LLDB. GRAPHYNE_C_DEBUGGER=lldb skips GDB.
+    let lldb_wanted = std::env::var("GRAPHYNE_C_DEBUGGER").is_ok_and(|v| v.eq_ignore_ascii_case("lldb"));
+    if let Some(gdb) = which("gdb").filter(|g| !lldb_wanted && gdb_speaks_dap(g)) {
         return Ok(Resolved {
             name: "gdb",
             adapter_id: "gdb",

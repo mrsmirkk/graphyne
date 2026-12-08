@@ -81,18 +81,41 @@ jobs:
           path: smoke/
           retention-days: 7
 
-  linux-debuggers:
-    name: Linux — debuggers
-    runs-on: ubuntu-24.04
+  debuggers:
+    name: ${{ matrix.title }} — debuggers
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            title: Linux
+            exe: ""
+          - os: windows-latest
+            title: Windows
+            exe: .exe
     steps:
       - uses: actions/checkout@v4
 
-      # GDB with DAP (C, C++), Xdebug (PHP), Ruby with its debug gem.
+      # GDB with DAP (C, C++), Xdebug (PHP), Ruby with its debug gem. On Windows Graphyne
+      # downloads Xdebug itself, so PHP comes without it.
       - name: System packages
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gdb php-cli php-xdebug ruby ruby-dev
+
+      - uses: shivammathur/setup-php@v2
+        if: runner.os == 'Windows'
+        with:
+          php-version: "8.4"
+          coverage: none
+
+      - uses: ruby/setup-ruby@v1
+        if: runner.os == 'Windows'
+        with:
+          ruby-version: "3.4"
 
       - uses: actions/setup-node@v4
         with:
@@ -124,11 +147,12 @@ jobs:
         run: cargo build --locked -p graphyne-dap --example dap_check
 
       - name: Debug a program in every language
-        run: bash .github/scripts/linux-debuggers.sh target/debug/examples/dap_check .github/debug-fixtures
+        shell: bash
+        run: bash .github/scripts/debuggers.sh target/debug/examples/dap_check${{ matrix.exe }} .github/debug-fixtures
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linux-debuggers
+          name: debuggers-${{ runner.os }}
           path: debuggers/
           retention-days: 7
