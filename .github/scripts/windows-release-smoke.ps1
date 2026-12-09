@@ -206,30 +206,40 @@ if (Alive $p "Session restored") {
 # again as 9.9.9, with a marker file, in a local release list) brings up the card; Update, then
 # Restart now. The new copy reopens the project; a plugin the user put next to graphyne.exe stays.
 if (-not $Build) {
-    # Bitmap and Color live in different assemblies in Windows PowerShell and in pwsh: by location.
-    Add-Type -ReferencedAssemblies ([System.Drawing.Bitmap].Assembly.Location), ([System.Drawing.Color].Assembly.Location) @'
-using System;
-using System.Drawing;
+    Add-Type @'
 public static class Pixels {
-    // The centre of the rows of w x h at (x0, y0) on the screen that have 40 or more pixels
-    // of the colour rgb: the card's primary button. Null when there are none.
-    public static int[] Button(int x0, int y0, int w, int h, int rgb) {
-        using (var bmp = new Bitmap(w, h)) {
-            using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(x0, y0, 0, 0, bmp.Size);
-            int minX = int.MaxValue, maxX = -1, minY = int.MaxValue, maxY = -1;
-            for (int y = 0; y < h; y++) {
-                int n = 0, a = int.MaxValue, b = -1;
-                for (int x = 0; x < w; x++) {
-                    var c = bmp.GetPixel(x, y);
-                    if (((c.R << 16) | (c.G << 8) | c.B) == rgb) { n++; a = Math.Min(a, x); b = x; }
-                }
-                if (n >= 40) { minY = Math.Min(minY, y); maxY = y; minX = Math.Min(minX, a); maxX = Math.Max(maxX, b); }
+    // The centre of the rows of a w x h BGRA screenshot that have 40 or more pixels of the
+    // colour rgb: the card's primary button. Null when there are none.
+    public static int[] Button(byte[] px, int stride, int w, int h, int rgb) {
+        int minX = int.MaxValue, maxX = -1, minY = int.MaxValue, maxY = -1;
+        for (int y = 0; y < h; y++) {
+            int n = 0, a = int.MaxValue, b = -1;
+            for (int x = 0; x < w; x++) {
+                int o = y * stride + x * 4;
+                if (((px[o + 2] << 16) | (px[o + 1] << 8) | px[o]) == rgb) { n++; if (x < a) a = x; b = x; }
             }
-            return maxY < 0 ? null : new int[] { x0 + (minX + maxX) / 2, y0 + (minY + maxY) / 2 };
+            if (n >= 40) { if (y < minY) minY = y; maxY = y; if (a < minX) minX = a; if (b > maxX) maxX = b; }
         }
+        return maxY < 0 ? null : new int[] { (minX + maxX) / 2, (minY + maxY) / 2 };
     }
 }
 '@
+    # The screenshot is taken here (System.Drawing is already loaded) and only its bytes go to C#:
+    # under pwsh 7.5 compiling against Bitmap needs assemblies Add-Type doesn't reference.
+    function Find-Button([int]$x0, [int]$y0, [int]$w, [int]$h, [int]$rgb) {
+        $bmp = New-Object System.Drawing.Bitmap $w, $h, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen($x0, $y0, 0, 0, $bmp.Size)
+        $g.Dispose()
+        $data = $bmp.LockBits((New-Object System.Drawing.Rectangle 0, 0, $w, $h), [System.Drawing.Imaging.ImageLockMode]::ReadOnly, $bmp.PixelFormat)
+        $bytes = New-Object byte[] ($data.Stride * $h)
+        [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
+        $stride = $data.Stride
+        $bmp.UnlockBits($data); $bmp.Dispose()
+        $at = [Pixels]::Button($bytes, $stride, $w, $h, $rgb)
+        if ($at) { return @(($x0 + $at[0]), ($y0 + $at[1])) }
+        return $null
+    }
     # The card sits in the window's bottom-right corner; its primary button has the accent colour.
     function Click-Button($proc, [string]$step, [int]$seconds) {
         $at = $null
@@ -240,7 +250,7 @@ public static class Pixels {
                 $r = New-Object Win+RECT
                 [Win]::GetWindowRect($h, [ref]$r) | Out-Null
                 $x0 = [Math]::Max($r.Left, $r.Right - 470); $y0 = [Math]::Max($r.Top, $r.Bottom - 320)
-                $at = [Pixels]::Button($x0, $y0, $r.Right - $x0, $r.Bottom - 20 - $y0, 0x3F86F6)
+                $at = Find-Button $x0 $y0 ($r.Right - $x0) ($r.Bottom - 20 - $y0) 0x3F86F6
             }
             if (-not $at) { Start-Sleep -Seconds 1 }
         }
