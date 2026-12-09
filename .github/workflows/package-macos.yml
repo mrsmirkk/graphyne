@@ -5,6 +5,8 @@ name: macOS package
 
 on:
   workflow_dispatch:
+  # Also built by "Release check (macOS, Linux)" when it checks the current sources.
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always

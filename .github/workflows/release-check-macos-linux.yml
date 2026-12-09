@@ -1,0 +1,98 @@
+# The macOS and Linux packages on clean runners, as a new user gets them: Actions → "Release
+# check (macOS, Linux)" → Run workflow. With a tag, that release's packages are downloaded and
+# checked against the SHA-256 GitHub lists; without one, the packages are built from this branch
+# (what the next release will ship) by the "Linux package" and "macOS package" workflows. Each
+# is then unpacked and started with nothing set up and driven through its main paths
+# (.github/scripts/linux-release-smoke.sh, macos-release-smoke.sh). Screenshots and logs are
+# kept as the run's artifacts.
+name: Release check (macOS, Linux)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (empty to build the packages from this branch)
+        required: false
+        default: ""
+
+jobs:
+  linux-package:
+    if: inputs.tag == ''
+    uses: ./.github/workflows/package-linux.yml
+
+  macos-package:
+    if: inputs.tag == ''
+    uses: ./.github/workflows/package-macos.yml
+
+  linux:
+    name: Linux on a clean Ubuntu 24.04
+    needs: linux-package
+    if: ${{ !cancelled() && (needs.linux-package.result == 'success' || needs.linux-package.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # The test's own tools: a virtual screen with a window manager, software Vulkan (a real
+      # computer has its GPU driver), screenshots, keys, the .desktop checker.
+      - name: Test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth openbox mesa-vulkan-drivers imagemagick xdotool desktop-file-utils
+
+      - uses: actions/download-artifact@v4
+        if: inputs.tag == ''
+        with:
+          name: graphyne-linux-x64
+          path: package
+
+      - name: Check the package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -n "${{ inputs.tag }}" ]]; then source=(--tag "${{ inputs.tag }}"); else source=(--package package/*.tar.gz); fi
+          xvfb-run -a -s "-screen 0 1600x1000x24" bash .github/scripts/linux-release-smoke.sh "${source[@]}" release-check
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-check-linux
+          path: release-check/
+          retention-days: 14
+
+  macos:
+    name: macOS ${{ matrix.arch }} on a clean Mac
+    needs: macos-package
+    if: ${{ !cancelled() && (needs.macos-package.result == 'success' || needs.macos-package.result == 'skipped') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        if: inputs.tag == ''
+        with:
+          name: graphyne-macos-${{ matrix.arch }}
+          path: package
+
+      - name: Check the package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -n "${{ inputs.tag }}" ]]; then source=(--tag "${{ inputs.tag }}"); else source=(--package package/*.zip); fi
+          bash .github/scripts/macos-release-smoke.sh "${source[@]}" release-check
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-check-macos-${{ matrix.arch }}
+          path: release-check/
+          retention-days: 14
