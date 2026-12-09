@@ -26,9 +26,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: inputs.tag == ''
         with:
           name: graphyne-windows-x64
@@ -46,7 +46,7 @@ jobs:
               ./.github/scripts/windows-release-smoke.ps1 -Package $zip.FullName -Out release-check
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: release-check-windows

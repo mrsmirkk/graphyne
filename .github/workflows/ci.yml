@@ -21,7 +21,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -39,7 +39,7 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/windows-release-smoke.ps1 -Build target\debug\graphyne.exe -Out smoke
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: windows-smoke
@@ -51,7 +51,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # What GPUI (Wayland, X11, fonts) and the TLS of the database drivers link against.
       - name: System libraries
@@ -95,7 +95,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends gnome-shell dbus-daemon libglib2.0-bin
           dbus-run-session -- bash .github/scripts/linux-gnome-smoke.sh target/debug/graphyne smoke
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && steps.build.outcome == 'success'
         with:
           name: linux-smoke
@@ -107,7 +107,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -133,7 +133,7 @@ jobs:
         if: always() && steps.build.outcome == 'success'
         run: bash .github/scripts/macos-smoke.sh target/debug/graphyne smoke
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && steps.build.outcome == 'success'
         with:
           name: macos-smoke
@@ -158,7 +158,7 @@ jobs:
             title: macOS
             exe: ""
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # GDB with DAP (C, C++), Xdebug (PHP), Ruby with its debug gem. On Windows Graphyne
       # downloads Xdebug itself, so PHP comes without it. macOS debugs C and C++ with LLDB
@@ -184,20 +184,20 @@ jobs:
         with:
           ruby-version: "3.4"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
           cache: false
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 21
@@ -217,7 +217,7 @@ jobs:
         shell: bash
         run: bash .github/scripts/debuggers.sh target/debug/examples/dap_check${{ matrix.exe }} .github/debug-fixtures
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: debuggers-${{ runner.os }}

@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The test's own tools: a virtual screen with a window manager, software Vulkan (a real
       # computer has its GPU driver), screenshots, keys, the .desktop checker. The runner is a
@@ -43,7 +43,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb xauth openbox mesa-vulkan-drivers imagemagick xdotool x11-utils desktop-file-utils libxkbcommon-x11-0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: inputs.tag == ''
         with:
           name: graphyne-linux-x64
@@ -56,7 +56,7 @@ jobs:
           if [[ -n "${{ inputs.tag }}" ]]; then source=(--tag "${{ inputs.tag }}"); else source=(--package package/*.tar.gz); fi
           xvfb-run -a -s "-screen 0 1600x1000x24" bash .github/scripts/linux-release-smoke.sh "${source[@]}" release-check
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: release-check-linux
@@ -78,9 +78,9 @@ jobs:
           - arch: x64
             runner: macos-15-intel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: inputs.tag == ''
         with:
           name: graphyne-macos-${{ matrix.arch }}
@@ -93,7 +93,7 @@ jobs:
           if [[ -n "${{ inputs.tag }}" ]]; then source=(--tag "${{ inputs.tag }}"); else source=(--package package/*.zip); fi
           bash .github/scripts/macos-release-smoke.sh "${source[@]}" release-check
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: release-check-macos-${{ matrix.arch }}

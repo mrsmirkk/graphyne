@@ -91,6 +91,12 @@ from `Cargo.toml`. Everything else is unchanged except:
   while the title is UTF-8; `_NET_WM_NAME` came only with a later `set_title`. Window managers
   showed "demo — Graphyne" as "demo â€" Graphyne" (openbox cut it at "demo â"). The title is
   set in `_NET_WM_NAME` too when the window is created.
+- `Cargo.toml` — `stacksafe` 0.1 → 1: 0.1's macro crate uses `proc-macro-error2`, which
+  re-exports the private `proc_macro` crate (future-incompatibility lint E0365, a hard error in
+  a coming Rust release). 1.x has the same API and no such dependency.
+- `src/taffy.rs` — `minmax(length(0.0), fr(1.0))` relied on float literals falling back to
+  `f32` through a `From<f64>` bound (future-incompatibility lint, issue 154024); the literals
+  are `f32`.
 
 To update gpui: copy the new release over this folder (minus `examples/`, `docs/`), drop the
 `[[example]]` tables again and re-apply the changes above.
