@@ -123,6 +123,9 @@ if alive $pid "Project window" project; then
     t="$(title $pid)"
     first="$(grep -h "first frame drawn" "$out/project.log" | head -n 1 | tr -s ' ')"
     report "Project window" "$([[ "$t" == *demo* ]] && echo 1 || echo 0)" "window: $t; ${first:-no first-frame line}"
+    # The title as the window manager shows it (UTF-8, from _NET_WM_NAME).
+    net_name="$(xprop -id "$(win $pid)" _NET_WM_NAME 2>/dev/null | sed -n 's/^_NET_WM_NAME([^)]*) = "\(.*\)"$//p')"
+    report "Title for the window manager (_NET_WM_NAME)" "$([[ "$net_name" == "demo — Graphyne" ]] && echo 1 || echo 0)" "${net_name:-not set}"
 
     keys ctrl+k 1; type_text hello.py; keys Return 2.5
     shot 03-editor

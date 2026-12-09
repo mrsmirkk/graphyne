@@ -532,6 +532,18 @@ impl X11WindowState {
                         title.as_bytes(),
                     ),
                 )?;
+                // WM_NAME is Latin-1: window managers read the UTF-8 title from _NET_WM_NAME
+                // (as `set_title` sets it), else "demo — Graphyne" shows as "demo â€" Graphyne".
+                check_reply(
+                    || "X11 ChangeProperty8 on _NET_WM_NAME failed.",
+                    xcb.change_property8(
+                        xproto::PropMode::REPLACE,
+                        x_window,
+                        atoms._NET_WM_NAME,
+                        atoms.UTF8_STRING,
+                        title.as_bytes(),
+                    ),
+                )?;
             }
 
             if params.kind == WindowKind::PopUp {

@@ -87,6 +87,10 @@ from `Cargo.toml`. Everything else is unchanged except:
   was borrowed; an app that quits with its last window calls back into the platform there, and
   that borrow panicked ("RefCell already borrowed", exit code 101). The borrow is released
   around both calls.
+- `src/platform/linux/x11/window.rs` — a new window's title went only into `WM_NAME` (Latin-1)
+  while the title is UTF-8; `_NET_WM_NAME` came only with a later `set_title`. Window managers
+  showed "demo — Graphyne" as "demo â€" Graphyne" (openbox cut it at "demo â"). The title is
+  set in `_NET_WM_NAME` too when the window is created.
 
 To update gpui: copy the new release over this folder (minus `examples/`, `docs/`), drop the
 `[[example]]` tables again and re-apply the changes above.
