@@ -186,8 +186,9 @@ kill $wm 2>/dev/null
 fonts="$(grep -h "fonts: interface" "$out/welcome.log" | head -n 1)"
 report "Bundled fonts used (Inter, JetBrains Mono)" "$([[ "$fonts" == *"interface Inter, code JetBrains Mono"* ]] && echo 1 || echo 0)" "${fonts:-no fonts line}"
 
-# Errors and panics in the logs.
-grep -HE "panicked|\bERROR\b" "$out"/welcome.log "$out"/project.log "$out"/reopen.log > "$out/log-errors.txt"
+# Errors and panics in the logs. Xvfb's virtual mouse has no scroll wheel, which gpui logs as
+# "Found no xinput mouse pointers" (a real mouse or touchpad has one): not counted.
+grep -HE "panicked|\bERROR\b" "$out"/welcome.log "$out"/project.log "$out"/reopen.log | grep -v "Found no xinput mouse pointers" > "$out/log-errors.txt"
 report "No panics or errors in the logs" "$([[ ! -s "$out/log-errors.txt" ]] && echo 1 || echo 0)" "$(wc -l < "$out/log-errors.txt") lines"
 
 {

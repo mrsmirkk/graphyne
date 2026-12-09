@@ -764,11 +764,15 @@ impl X11Client {
                 let mut state = self.0.borrow_mut();
 
                 if atom == state.atoms.WM_DELETE_WINDOW {
-                    // window "x" button clicked by user
+                    // window "x" button clicked by user. The app's callback may call back into
+                    // the platform (quitting with the last window borrows the client state),
+                    // and closing does too (drop_window): neither while it is borrowed here.
+                    drop(state);
                     if window.should_close() {
                         // Rest of the close logic is handled in drop_window()
                         window.close();
                     }
+                    state = self.0.borrow_mut();
                 } else if atom == state.atoms._NET_WM_SYNC_REQUEST {
                     window.state.borrow_mut().last_sync_counter =
                         Some(x11rb::protocol::sync::Int64 {

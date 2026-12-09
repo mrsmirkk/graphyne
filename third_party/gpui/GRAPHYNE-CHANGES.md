@@ -82,6 +82,11 @@ from `Cargo.toml`. Everything else is unchanged except:
 - `src/platform/windows/window.rs` — `RegisterDragDrop` (several ms the first time, while OLE
   loads) ran before the window was shown. It runs on the foreground executor once the
   window is open; a window closed before then isn't registered.
+- `src/platform/linux/x11/client.rs` — closing a window (WM_DELETE_WINDOW: Alt+F4, the window
+  manager's close button) called the app's `should_close` and `close` while the client state
+  was borrowed; an app that quits with its last window calls back into the platform there, and
+  that borrow panicked ("RefCell already borrowed", exit code 101). The borrow is released
+  around both calls.
 
 To update gpui: copy the new release over this folder (minus `examples/`, `docs/`), drop the
 `[[example]]` tables again and re-apply the changes above.

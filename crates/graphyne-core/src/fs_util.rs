@@ -21,11 +21,15 @@ pub fn user_temp_dir() -> PathBuf {
     }
 }
 
-/// Atomically replace `path` with `contents`: write a sibling temp file, fsync, rename.
+/// Atomically replace `path` with `contents`: write a sibling temp file, fsync, rename. Each
+/// write has its own temp file, so two writers of one file (a project's layout saved in the
+/// background while its window closes) never write into each other's: the last rename wins.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = path.parent().context("file has no parent directory")?;
     let file_name = path.file_name().context("file has no name")?.to_string_lossy();
-    let tmp = dir.join(format!(".{file_name}.graphyne-tmp"));
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".{file_name}.{}-{n}.graphyne-tmp", std::process::id()));
     {
         let mut f = std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
         f.write_all(contents)?;
@@ -80,4 +84,38 @@ pub fn patch_bytes(path: &Path, offset: u64, bytes: &[u8]) -> Result<()> {
     f.write_all(bytes)?;
     f.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two writers of one file at once (a layout saved in the background while the window
+    /// closes): every write succeeds and the file ends up whole, one writer's contents.
+    #[test]
+    fn concurrent_atomic_writes_of_one_file() {
+        let dir = std::env::temp_dir().join(format!("graphyne-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        let writers: Vec<_> = (0..4u8)
+            .map(|w| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let contents = vec![b'a' + w; 64 * 1024];
+                    for _ in 0..50 {
+                        atomic_write(&path, &contents).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let data = std::fs::read(&path).unwrap();
+        assert_eq!(data.len(), 64 * 1024);
+        assert!(data.iter().all(|&b| b == data[0]));
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1, "temp files left: {left:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
