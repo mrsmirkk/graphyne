@@ -75,8 +75,10 @@ report "Allowed as the README says (xattr -dr com.apple.quarantine)" "$([[ "$lef
 shot() { screencapture -x "$out/$1.png"; }
 title() { osascript -e "tell application \"System Events\" to get name of every window of (first process whose unix id is $1)" 2>/dev/null; }
 front() { osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $1) to true" >/dev/null 2>&1; sleep 1; }
-keystroke() { osascript -e "tell application \"System Events\" to keystroke \"$1\"${2:+ using {$2}}"; sleep "${3:-1.5}"; }
-keycode() { osascript -e "tell application \"System Events\" to key code $1${2:+ using {$2}}"; sleep "${3:-1.5}"; }
+# System Events keys: keystroke <text> [modifiers] [pause], keycode <code> [modifiers] [pause].
+using() { [[ -n "$1" ]] && printf ' using {%s}' "$1"; }
+keystroke() { osascript -e "tell application \"System Events\" to keystroke \"$1\"$(using "${2:-}")" || report "Keys: $1" 0 "osascript failed"; sleep "${3:-1.5}"; }
+keycode() { osascript -e "tell application \"System Events\" to key code $1$(using "${2:-}")" || report "Keys: code $1" 0 "osascript failed"; sleep "${3:-1.5}"; }
 alive() { kill -0 "$1" 2>/dev/null || { report "$2" 0 "graphyne exited (see $3.log)"; return 1; }; }
 start() { # log args…  (through LaunchServices, as from Finder or the Dock)
     local log="$1"; shift
@@ -165,6 +167,8 @@ sleep 1
 data="$HOME/Library/Application Support/Graphyne"
 kept="$(cd "$data" 2>/dev/null && find . -type f | sed 's|^\./||' | sort | head -n 12 | tr '\n' ' ')"
 report "Data folder" "$([[ -f "$data/session.json" ]] && echo 1 || echo 0)" "~/Library/Application Support/Graphyne: $kept"
+# Go to File really opened hello.py: the project's saved layout has it as a tab.
+report "hello.py open when the project closed" "$(grep -qsE '[/"]hello\.py"' "$data"/projects/demo-*.json && echo 1 || echo 0)" "tabs: $(grep -hoE '"path": *"[^"]*"' "$data"/projects/demo-*.json 2>/dev/null | sed 's|.*/||; s|"||g' | tr '\n' ' ')"
 
 # 3. A start without arguments reopens the project.
 start reopen

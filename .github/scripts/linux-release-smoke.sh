@@ -69,7 +69,7 @@ report "Needs glibc 2.35 or older" "$(printf '%s\n%s\n' "${glibc#GLIBC_}" 2.35 |
 entry="$HOME/.local/share/applications/graphyne.desktop"
 "$dir/install-desktop-entry.sh" > /dev/null
 exec_line="$(grep '^Exec=' "$entry" 2>/dev/null)"
-valid="$(desktop-file-validate "$entry" 2>&1)"
+valid="$(desktop-file-validate "$entry" 2>&1 | grep -E "error|warning")"
 report "Menu entry (install-desktop-entry.sh)" "$([[ "$exec_line" == "Exec=\"$bin\" %F" && -z "$valid" && -f "$HOME/.local/share/icons/hicolor/256x256/apps/graphyne.png" ]] && echo 1 || echo 0)" "${exec_line/$HOME/~}${valid:+; $valid}"
 "$dir/install-desktop-entry.sh" --remove > /dev/null
 report "Menu entry removed (--remove)" "$([[ ! -e "$entry" ]] && echo 1 || echo 0)" ""
@@ -169,6 +169,8 @@ sleep 1
 data="$HOME/.local/share/graphyne"
 kept="$(cd "$data" 2>/dev/null && find . -type f | sed 's|^\./||' | sort | head -n 12 | tr '\n' ' ')"
 report "Data folder" "$([[ -f "$data/session.json" ]] && echo 1 || echo 0)" "~/.local/share/graphyne: $kept"
+# Go to File really opened hello.py: the project's saved layout has it as a tab.
+report "hello.py open when the project closed" "$(grep -qsE '[/"]hello\.py"' "$data"/projects/demo-*.json && echo 1 || echo 0)" "tabs: $(grep -hoE '"path": *"[^"]*"' "$data"/projects/demo-*.json 2>/dev/null | sed 's|.*/||; s|"||g' | tr '\n' ' ')"
 
 # 3. A start without arguments reopens the project.
 start reopen

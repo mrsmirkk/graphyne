@@ -27,7 +27,7 @@ Comment=A lightweight IDE
 Exec="$exec_path" %F
 Icon=graphyne
 Terminal=false
-Categories=Development;IDE;TextEditor;
+Categories=Development;IDE;
 StartupWMClass=graphyne
 StartupNotify=true
 EOF

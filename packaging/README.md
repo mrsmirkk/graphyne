@@ -38,8 +38,11 @@
 - **Запуск:** распакуйте архив (`tar -xzf Graphyne-…-linux-x64.tar.gz`) и запустите
   `./graphyne`, можно сразу с папкой: `./graphyne ~/путь/к/проекту`.
   `./install-desktop-entry.sh` добавит Graphyne в меню приложений (`--remove` — убрать).
-- **Нужно:** драйвер видеокарты с Vulkan (для Intel и AMD — пакет `mesa-vulkan-drivers`) и
-  glibc 2.35 или новее (Ubuntu 22.04, Debian 12, Fedora 36 и новее).
+- **Нужно:** драйвер видеокарты с Vulkan (для Intel и AMD — пакет `mesa-vulkan-drivers`),
+  glibc 2.35 или новее (Ubuntu 22.04, Debian 12, Fedora 36 и новее) и библиотека
+  `libxkbcommon-x11` — в GNOME и KDE она уже есть, на минимальной системе и в WSL поставьте
+  `libxkbcommon-x11-0` (Fedora: `libxkbcommon-x11`). Без неё `./graphyne` сразу пишет
+  «error while loading shared libraries: libxkbcommon-x11.so.0».
 - **Где данные:** `~/.local/share/graphyne` — настройки, сессия, скачанные отладчики и серверы;
   `~/.config/graphyne` — настройки расширений и ваш `init.lua`.
 - **Пароли** подключений к базам хранятся в Secret Service рабочего стола (GNOME Keyring,
@@ -49,7 +52,7 @@
   двойной клик разворачивает его, правый клик открывает меню окна, за края меняется размер.
   Где рамку рисует сам рабочий стол (например, KDE), кнопки окна — его.
 - **WSL (WSLg, Windows 11):** Graphyne запускается из дистрибутива WSL и открывается окном
-  Windows. Нужны `mesa-vulkan-drivers` (рисует процессор), для паролей — `gnome-keyring`,
+  Windows. Нужны `mesa-vulkan-drivers` (рисует процессор) и `libxkbcommon-x11-0`, для паролей — `gnome-keyring`,
   для диалога выбора папки — `xdg-desktop-portal-gtk`. Раскладка клавиатуры берётся из Windows.
 - **Обновления** работают так же, если в папку с Graphyne можно писать.
 
