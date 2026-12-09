@@ -33,9 +33,11 @@ pub fn current_version() -> String {
     std::env::var("GRAPHYNE_UPDATE_CURRENT").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
 }
 
-/// The package of this computer's build: `Graphyne-<version>-<suffix>`.
+/// The package of this computer's build: `Graphyne-<version>-<suffix>`. A copy the Windows
+/// installer put in place updates through the installer.
 fn package_suffix() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") if app_dir().is_some_and(|d| installed_by_setup(&d)) => Some(SETUP_SUFFIX),
         ("windows", "x86_64") => Some("-windows-x64.zip"),
         ("linux", "x86_64") => Some("-linux-x64.tar.gz"),
         ("macos", "aarch64") => Some("-macos-arm64.zip"),
@@ -56,6 +58,40 @@ pub fn bundle_of(app_dir: &Path) -> Option<PathBuf> {
     let bundle = contents.parent()?;
     let is_bundle = app_dir.file_name()? == "MacOS" && contents.file_name()? == "Contents" && bundle.extension().is_some_and(|e| e.eq_ignore_ascii_case("app"));
     is_bundle.then(|| bundle.to_path_buf())
+}
+
+const SETUP_SUFFIX: &str = "-windows-x64-setup.exe";
+
+/// The installer (`Graphyne-<version>-windows-x64-setup.exe`) put this copy in `app_dir`: its
+/// uninstaller is next to graphyne.exe.
+pub fn installed_by_setup(app_dir: &Path) -> bool {
+    cfg!(windows) && app_dir.join("unins000.exe").is_file()
+}
+
+/// `release` is the installer: it is run rather than unpacked over the folder.
+pub fn is_setup(release: &Release) -> bool {
+    release.zip_name.ends_with(SETUP_SUFFIX)
+}
+
+/// Run the downloaded installer `setup` silently over this installed copy: it waits for this
+/// process to quit, keeps the folder, the choices and the per-user or all-users mode of the
+/// first install (asking for administrator rights for an all-users one), and starts Graphyne
+/// again with the session's projects.
+pub fn start_setup(setup: &Path) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(setup);
+    cmd.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1", "/RELAUNCH=1"])
+        .arg(format!("/WAITPID={}", std::process::id()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: nothing ties it to this process.
+        cmd.creation_flags(0x0000_0008 | 0x0000_0200);
+    }
+    cmd.spawn().map(drop).map_err(|e| format!("{}: {e}", setup.display()))
 }
 
 pub fn exe_name() -> &'static str {
@@ -133,7 +169,7 @@ fn is_sha256(s: &str) -> bool {
 }
 
 /// Download `release` into `dir` (emptied first), check its SHA-256 and unpack it. Returns the
-/// unpacked folder that holds graphyne.exe.
+/// unpacked folder that holds graphyne.exe — or, for the installer, the checked installer.
 pub fn download(release: &Release, dir: &Path) -> Result<PathBuf, String> {
     let sha256 = match (&release.sha256, &release.sha256_url) {
         (Some(h), _) => h.clone(),
@@ -148,6 +184,18 @@ pub fn download(release: &Release, dir: &Path) -> Result<PathBuf, String> {
         (None, None) => return Err("the release has no SHA-256 to check the package against".into()),
     };
     let _ = std::fs::remove_dir_all(dir);
+    if is_setup(release) {
+        let setup = dir.join(&release.zip_name);
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        return download::fetch_file(&release.zip_url, &sha256, &setup).map(|_| setup).map_err(|e| {
+            if e.starts_with("the file's SHA-256") {
+                log::warn!("update {}: {e}", release.version);
+                "the download doesn't match the SHA-256 the release lists (damaged or changed on the way)".to_string()
+            } else {
+                e
+            }
+        });
+    }
     let staging = download::fetch_unpacked(&release.zip_url, &sha256, dir).map_err(|e| {
         if e.starts_with("the file's SHA-256") {
             log::warn!("update {}: {e}", release.version);
@@ -395,6 +443,32 @@ mod tests {
         assert_eq!(newest_for(LIST, "0.0.9", "-windows-x64.zip").unwrap(), None);
         assert!(newest_for("{}", "0.1.0", "-windows-x64.zip").is_err());
         assert!(newest_for(LIST, "not a version", "-windows-x64.zip").is_err());
+    }
+
+    /// A copy the installer put in place gets the installer of the new version; a portable
+    /// copy the zip, from the same release.
+    #[test]
+    fn an_installed_copy_updates_through_the_installer() {
+        let list = LIST.replace(
+            r#"{"name":"Graphyne-0.1.0-alpha.19-windows-x64.zip.sha256","browser_download_url":"s19","size":107}"#,
+            r#"{"name":"Graphyne-0.1.0-alpha.19-windows-x64.zip.sha256","browser_download_url":"s19","size":107},
+               {"name":"Graphyne-0.1.0-alpha.19-windows-x64-setup.exe","browser_download_url":"e19","size":19000000,"digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111"}"#,
+        );
+        let setup = newest_for(&list, "0.1.0-alpha.17", SETUP_SUFFIX).unwrap().unwrap();
+        assert_eq!((setup.version.as_str(), setup.zip_url.as_str(), setup.size), ("0.1.0-alpha.19", "e19", 19_000_000));
+        assert!(is_setup(&setup));
+        let zip = newest_for(&list, "0.1.0-alpha.17", "-windows-x64.zip").unwrap().unwrap();
+        assert_eq!(zip.zip_url, "z19");
+        assert!(!is_setup(&zip));
+        // alpha.18 has no installer: an installed copy isn't offered its zip.
+        assert_eq!(newest_for(&LIST.replace("v0.1.0-alpha.19", "v0.1.0-alpha.16"), "0.1.0-alpha.17", SETUP_SUFFIX).unwrap(), None);
+
+        let dir = std::env::temp_dir().join(format!("graphyne-setup-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!installed_by_setup(&dir));
+        std::fs::write(dir.join("unins000.exe"), "x").unwrap();
+        assert_eq!(installed_by_setup(&dir), cfg!(windows));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

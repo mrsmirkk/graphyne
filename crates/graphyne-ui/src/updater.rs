@@ -18,7 +18,8 @@ pub enum Phase {
     UpToDate,
     Available(Release),
     Downloading(Release),
-    /// Installed over this copy: a restart runs it.
+    /// Installed over this copy: a restart runs it. (An installed copy: the new version's
+    /// installer is downloaded and checked; Restart now runs it.)
     Ready(Release),
     Failed(String),
 }
@@ -30,6 +31,9 @@ pub struct Updater {
     /// "Later" on this version: the twice-a-day check doesn't bring it back.
     dismissed: Option<String>,
     dev_build: bool,
+    /// The checked installer of the new version (a copy the installer put in place), run by
+    /// Restart now.
+    setup: Option<std::path::PathBuf>,
     _work: Option<Task<()>>,
     _timer: Task<()>,
 }
@@ -43,11 +47,19 @@ pub fn init(cx: &mut App) {
     if let Some(dir) = update::app_dir().filter(|_| !dev_build) {
         cx.background_spawn(async move { update::clean_up(&dir) }).detach();
     }
+    // The installer an update ran (it has finished: this is the copy it started).
+    if let Some(state) = graphyne_core::session::state_dir() {
+        cx.background_spawn(async move {
+            let _ = std::fs::remove_dir_all(state.join("update"));
+        })
+        .detach();
+    }
     let updater = cx.new(|cx: &mut Context<Updater>| Updater {
         phase: Phase::Idle,
         card: false,
         dismissed: None,
         dev_build,
+        setup: None,
         _work: None,
         _timer: cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(20)).await;
@@ -65,6 +77,11 @@ pub fn init(cx: &mut App) {
         }),
     });
     cx.set_global(GlobalUpdater(updater));
+}
+
+/// The checked installer Restart now runs, when the update is one.
+pub fn pending_setup(cx: &App) -> Option<std::path::PathBuf> {
+    get(cx)?.read(cx).setup.clone()
 }
 
 pub fn get(cx: &App) -> Option<Entity<Updater>> {
@@ -149,15 +166,22 @@ impl Updater {
         let dir = state.join("update");
         let work = cx.background_spawn(async move {
             let staged = update::download(&release, &dir)?;
+            if update::is_setup(&release) {
+                // Run by Restart now; the folder goes at the next start.
+                return Ok((release, Some(staged)));
+            }
             let result = update::put_in_place(&staged, &app);
             let _ = std::fs::remove_dir_all(&dir);
-            result.map(|_| release)
+            result.map(|_| (release, None))
         });
         self._work = Some(cx.spawn(async move |this, cx| {
             let done = work.await;
             this.update(cx, |u, cx| {
                 u.phase = match done {
-                    Ok(release) => Phase::Ready(release),
+                    Ok((release, setup)) => {
+                        u.setup = setup;
+                        Phase::Ready(release)
+                    }
                     Err(e) => {
                         log::warn!("update: {e}");
                         Phase::Failed(format!("The update failed: {e}. This copy wasn't changed."))
@@ -252,6 +276,16 @@ pub fn render_card(cx: &App) -> Option<gpui::AnyElement> {
             format!("Downloading Graphyne {}…", r.version).into(),
             format!("{} ({}), then it's checked and put in place.", r.zip_name, mb(r.size)).into(),
             vec![hide("Hide").into_any_element()],
+        ),
+        Phase::Ready(r) if u.setup.is_some() => (
+            Icon::Check,
+            c::GREEN,
+            format!("Graphyne {} is downloaded", r.version).into(),
+            "Restart now installs it (an all-users install asks for administrator rights). Your projects open again as they are now; unsaved files are saved first.".into(),
+            vec![
+                button("update-restart", "Restart now", true).on_click(|_, _, cx| crate::restart_app(cx)).into_any_element(),
+                hide("Later").into_any_element(),
+            ],
         ),
         Phase::Ready(r) => (
             Icon::Check,

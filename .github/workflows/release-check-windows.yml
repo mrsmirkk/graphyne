@@ -3,7 +3,9 @@
 # SHA-256 GitHub lists; without one, the zip is built from this branch (what the next release
 # will ship) by the "Windows package" workflow. Then it is unpacked and started with nothing set
 # up, driven through its main paths and updated through the card
-# (.github/scripts/windows-release-smoke.ps1). Screenshots and logs are kept as the run's artifact.
+# (.github/scripts/windows-release-smoke.ps1). A second job does the same with the installer:
+# installs it for the current user, checks what it set up, updates through a newer installer and
+# uninstalls. Screenshots and logs are kept as the run's artifacts.
 name: Release check (Windows)
 
 on:
@@ -51,4 +53,48 @@ jobs:
         with:
           name: release-check-windows
           path: release-check/
+          retention-days: 14
+
+  # The installer, as most users will get it: installed for the current user, updated through
+  # the installer of a newer version, uninstalled. Only releases that have one.
+  setup:
+    name: Windows installer on a clean runner
+    needs: package
+    if: ${{ !cancelled() && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        if: inputs.tag == ''
+        with:
+          name: graphyne-windows-x64
+          path: package
+
+      - name: The release's installer
+        if: inputs.tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${{ inputs.tag }}" -p "*-setup.exe" -p "*-setup.exe.sha256" -D package; exit 0
+
+      # It builds the installer of a newer version to update to.
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Check the installer
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem package\*-setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $setup) { "This release has no installer." | Out-File $env:GITHUB_STEP_SUMMARY -Append; exit 0 }
+          ./.github/scripts/windows-release-smoke.ps1 -Setup $setup.FullName -Out release-check-setup
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-check-windows-setup
+          path: release-check-setup/
           retention-days: 14

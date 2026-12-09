@@ -141,6 +141,56 @@ fn registry_path() -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// Put `dir` at the end of the user's PATH (Windows: `HKCU\Environment`), unless it is already
+/// there, and tell running programs that the environment changed. For tools Graphyne installs
+/// itself that are run by name (kotlinc). Elsewhere: nothing (an error).
+pub fn add_to_user_path(dir: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_EXPAND_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW, RegOpenKeyExW, RegSetValueExW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE};
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
+        let (key_name, value) = (wide("Environment"), wide("Path"));
+        let mut key: HKEY = std::ptr::null_mut();
+        // SAFETY: plain Win32 calls with buffers sized as the API asks; the key is closed below.
+        unsafe {
+            if RegOpenKeyExW(HKEY_CURRENT_USER, key_name.as_ptr(), 0, KEY_READ | KEY_WRITE, &mut key) != 0 {
+                return Err("the user's environment can't be opened".into());
+            }
+            let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+            let mut size = 0u32;
+            let mut current = String::new();
+            if RegGetValueW(key, std::ptr::null(), value.as_ptr(), flags, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) == 0 {
+                let mut raw = vec![0u16; (size as usize).div_ceil(2) + 1];
+                let mut size = (raw.len() * 2) as u32;
+                if RegGetValueW(key, std::ptr::null(), value.as_ptr(), flags, std::ptr::null_mut(), raw.as_mut_ptr().cast(), &mut size) == 0 {
+                    let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+                    current = String::from_utf16_lossy(&raw[..end]);
+                }
+            }
+            let new = dir.to_string_lossy().trim_end_matches('\\').to_string();
+            let present = current.split(';').any(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(&new));
+            let mut result = Ok(());
+            if !present {
+                let joined = if current.trim().is_empty() { new } else { format!("{};{new}", current.trim_end_matches(';')) };
+                let data = wide(&joined);
+                if RegSetValueExW(key, value.as_ptr(), 0, REG_EXPAND_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) != 0 {
+                    result = Err("the user's PATH can't be changed".to_string());
+                } else {
+                    let what = wide("Environment");
+                    SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, what.as_ptr() as isize, SMTO_ABORTIFHUNG, 2000, std::ptr::null_mut());
+                }
+            }
+            RegCloseKey(key);
+            result
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err(format!("{} isn't added to PATH outside Windows", dir.display()))
+    }
+}
+
 /// A compiler / runtime that Run needs but this computer doesn't have.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MissingTool {

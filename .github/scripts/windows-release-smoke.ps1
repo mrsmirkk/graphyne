@@ -7,8 +7,13 @@
 # Graphyne exits early or a step's check doesn't hold.
 #   windows-release-smoke.ps1 -Tag v0.1.0-alpha.22 -Out smoke
 #   windows-release-smoke.ps1 -Package dist\Graphyne-...-windows-x64.zip -Out smoke
+#   windows-release-smoke.ps1 -Setup dist\Graphyne-...-windows-x64-setup.exe -Out smoke
 #   windows-release-smoke.ps1 -Build target\debug\graphyne.exe -Out smoke   (a build, no package)
-param([string]$Tag = "", [string]$Out = "smoke", [string]$Build = "", [string]$Package = "")
+# -Setup installs for the current user, checks what the installer set up (Start menu, PATH,
+# Explorer's menu, the uninstall entry) and `graphyne --install-tools`, updates through the
+# installer of a newer version, and uninstalls. It builds that installer, so Inno Setup 6 has to
+# be installed.
+param([string]$Tag = "", [string]$Out = "smoke", [string]$Build = "", [string]$Package = "", [string]$Setup = "")
 $ErrorActionPreference = "Stop"
 $repo = "mrsmirkk/graphyne"
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -28,6 +33,46 @@ function Report([string]$step, [bool]$ok, [string]$note = "") {
 if ($Build) {
     $exe = Get-Item $Build
     $version = "build"
+} elseif ($Setup) {
+    $source = Get-Item $Setup
+    $name = $source.Name
+    $version = $name -replace "^Graphyne-(.*)-windows-x64-setup\.exe$", '$1'
+    Copy-Item $source.FullName, "$($source.FullName).sha256" $work
+    $setupExe = Join-Path $work $name
+    $hash = (Get-FileHash $setupExe -Algorithm SHA256).Hash.ToLower()
+    $file = ((Get-Content "$setupExe.sha256" -Raw).Trim() -split "\s+")[0].ToLower()
+    Report "Installer $name ($([math]::Round($source.Length / 1MB, 1)) MB)" ($hash -eq $file) "SHA-256 $hash; .sha256 has $file"
+    # As from a browser.
+    Set-Content -Path $setupExe -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+    $run = Start-Process $setupExe -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", '/COMPONENTS=""', '/TASKS="addtopath,contextmenu"', "/LOG=`"$Out\setup-install.log`"") -Wait -PassThru
+    $appDir = "$env:LOCALAPPDATA\Programs\Graphyne"
+    $exe = Get-Item "$appDir\graphyne.exe" -ErrorAction SilentlyContinue
+    Report "Install for the current user (no administrator rights)" ($run.ExitCode -eq 0 -and $exe -and (Test-Path "$appDir\unins000.exe")) "exit code $($run.ExitCode); %LOCALAPPDATA%\Programs\Graphyne: $((Get-ChildItem $appDir -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ')"
+    if (-not $exe) { exit 1 }
+    $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{2687A74A-0E4A-41C1-B15D-80D239D453E9}_is1"
+    $entry = Get-ItemProperty $uninstallKey -ErrorAction SilentlyContinue
+    Report "Apps & features entry" ($entry -and $entry.DisplayVersion -eq $version -and $entry.DisplayName -eq "Graphyne") "$(if ($entry) { "$($entry.DisplayName) $($entry.DisplayVersion), $($entry.UninstallString)" } else { 'none' })"
+    $shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Graphyne.lnk"
+    $target = if (Test-Path $shortcut) { (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath } else { "" }
+    Report "Start menu shortcut" ($target -eq $exe.FullName) "Graphyne.lnk -> $target"
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    Report "On the user's PATH" (($userPath -split ";") -contains $appDir) "$appDir $(if (($userPath -split ';') -contains $appDir) { 'in' } else { 'not in' }) PATH"
+    $appPath = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\graphyne.exe" -ErrorAction SilentlyContinue).'(default)'
+    $menu = (Get-ItemProperty "HKCU:\Software\Classes\Directory\shell\Graphyne\command" -ErrorAction SilentlyContinue).'(default)'
+    $menuBg = (Get-ItemProperty "HKCU:\Software\Classes\Directory\Background\shell\Graphyne\command" -ErrorAction SilentlyContinue).'(default)'
+    Report "Win+R graphyne, Explorer's Open with Graphyne" ($appPath -eq $exe.FullName -and $menu -match [regex]::Escape($exe.FullName) -and $menuBg -match "%V") "App Paths: $appPath; folder: $menu; background: $menuBg"
+    $notices = Join-Path $appDir "THIRD-PARTY-NOTICES.md"
+    $noticeText = if (Test-Path $notices) { Get-Content $notices -Raw -Encoding UTF8 } else { "" }
+    Report "Licences installed" ($noticeText -match "JetBrains Mono 2\.304 and Inter 4\.1") "THIRD-PARTY-NOTICES.md"
+    # The language page's command, for languages whose toolchain the runner has (Node.js, Python):
+    # their debuggers and language servers, into a separate data folder.
+    $toolsState = Join-Path $work "tools-state"
+    $env:GRAPHYNE_STATE_DIR = $toolsState
+    $t = Start-Process $exe.FullName -ArgumentList @("--install-tools", "javascript,python", "--no-wait") -Wait -PassThru -RedirectStandardOutput "$Out\install-tools.out" -RedirectStandardError "$Out\install-tools.log"
+    Remove-Item Env:GRAPHYNE_STATE_DIR
+    $toolsOut = Get-Content "$Out\install-tools.out" -Raw -ErrorAction SilentlyContinue
+    $summaryLines = ($toolsOut -split "`n" | Where-Object { $_ -match "^\s+(ok|FAILED)\s" } | ForEach-Object { $_.Trim() }) -join "; "
+    Report "graphyne --install-tools javascript,python" ($t.ExitCode -eq 0 -and $toolsOut -match "ok\s+JavaScript / TypeScript debugger: js-debug" -and $toolsOut -match "ok\s+Python debugger: debugpy") "exit code $($t.ExitCode): $summaryLines"
 } else {
 if ($Package) {
     $source = Get-Item $Package
@@ -264,14 +309,25 @@ public static class Pixels {
 
     $newName = "Graphyne-9.9.9-windows-x64"
     $newDir = Join-Path $work "new"
-    Expand-Archive $zip -DestinationPath $newDir -Force
-    Set-Content (Join-Path $newDir "UPDATE-MARKER.txt") "9.9.9"
-    $newZip = Join-Path $work "$newName.zip"
-    Compress-Archive -Path (Join-Path $newDir "*") -DestinationPath $newZip -Force
+    if ($Setup) {
+        # The installer of "9.9.9": the installed files again, with a marker file.
+        New-Item -ItemType Directory -Force $newDir | Out-Null
+        Get-ChildItem $exe.Directory | Where-Object { $_.Name -notlike "unins000.*" } | Copy-Item -Destination $newDir -Recurse
+        Set-Content (Join-Path $newDir "UPDATE-MARKER.txt") "9.9.9"
+        $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+        & $iscc /Q "/DAppVersion=9.9.9" "/DNumericVersion=9.9.9.0" "/DSourceDir=$newDir" "/DOutputDir=$work" (Join-Path $PSScriptRoot "..\..\packaging\windows\graphyne.iss") | Out-Null
+        $newZip = Join-Path $work "$newName-setup.exe"
+        Report "Installer of 9.9.9 built" (Test-Path $newZip) "$(if (Test-Path $newZip) { "$([math]::Round((Get-Item $newZip).Length / 1MB, 1)) MB" } else { "ISCC exit code $LASTEXITCODE" })"
+    } else {
+        Expand-Archive $zip -DestinationPath $newDir -Force
+        Set-Content (Join-Path $newDir "UPDATE-MARKER.txt") "9.9.9"
+        $newZip = Join-Path $work "$newName.zip"
+        Compress-Archive -Path (Join-Path $newDir "*") -DestinationPath $newZip -Force
+    }
     $newSha = (Get-FileHash $newZip -Algorithm SHA256).Hash.ToLower()
     $fileUrl = { param($path) "file:///" + ($path -replace "\\", "/") }
     $list = Join-Path $work "releases.json"
-    $json = '[{"tag_name":"v9.9.9","draft":false,"html_url":"' + (& $fileUrl $work) + '","assets":[{"name":"' + "$newName.zip" +
+    $json = '[{"tag_name":"v9.9.9","draft":false,"html_url":"' + (& $fileUrl $work) + '","assets":[{"name":"' + (Split-Path $newZip -Leaf) +
         '","browser_download_url":"' + (& $fileUrl $newZip) + '","size":' + (Get-Item $newZip).Length + ',"digest":"sha256:' + $newSha + '"}]}]'
     Set-Content $list $json -Encoding ascii
     $appDir = $exe.Directory.FullName
@@ -286,15 +342,24 @@ public static class Pixels {
         if (Click-Button $p "Update offered, Update clicked" 60) {
             Shot "09-update-card"
             $marker = Join-Path $appDir "UPDATE-MARKER.txt"
-            $deadline = (Get-Date).AddSeconds(60)
-            while ((Get-Date) -lt $deadline -and -not (Test-Path $marker)) { Start-Sleep -Seconds 1 }
-            Report "Package checked and put in place" (Test-Path $marker) "UPDATE-MARKER.txt $(if (Test-Path $marker) { 'present' } else { 'missing' }) next to graphyne.exe"
+            if ($Setup) {
+                # An installed copy downloads the installer, checks it, and runs it at Restart now.
+                $downloaded = "$env:APPDATA\Graphyne\update\$newName-setup.exe"
+                $deadline = (Get-Date).AddSeconds(60)
+                while ((Get-Date) -lt $deadline -and -not (Test-Path $downloaded)) { Start-Sleep -Seconds 1 }
+                Report "Installer downloaded and checked" ((Test-Path $downloaded) -and -not (Test-Path $marker)) "$(if (Test-Path $downloaded) { 'update\' + (Split-Path $downloaded -Leaf) } else { 'not downloaded' }); the folder isn't touched before Restart now"
+            } else {
+                $deadline = (Get-Date).AddSeconds(60)
+                while ((Get-Date) -lt $deadline -and -not (Test-Path $marker)) { Start-Sleep -Seconds 1 }
+                Report "Package checked and put in place" (Test-Path $marker) "UPDATE-MARKER.txt $(if (Test-Path $marker) { 'present' } else { 'missing' }) next to graphyne.exe"
+            }
             Start-Sleep -Seconds 2
             Shot "10-update-ready"
             if (Click-Button $p "Restart now clicked" 20) {
                 $p.WaitForExit(20000) | Out-Null
                 $new = $null
-                $deadline = (Get-Date).AddSeconds(30)
+                # The installer runs in between for an installed copy.
+                $deadline = (Get-Date).AddSeconds($(if ($Setup) { 120 } else { 30 }))
                 while ((Get-Date) -lt $deadline -and -not $new) {
                     $new = Get-Process graphyne -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $p.Id -and $_.Path -eq $exe.FullName } | Select-Object -First 1
                     if (-not $new) { Start-Sleep -Seconds 1 }
@@ -310,14 +375,43 @@ public static class Pixels {
                 # The replaced graphyne.exe (running then) goes at the next start.
                 Start-Sleep -Seconds 3
                 $left = (Get-ChildItem $appDir -Recurse -Filter "*.old-update" | ForEach-Object { $_.Name }) -join ", "
+                if (Test-Path "$env:APPDATA\Graphyne\update") { $left = "$left update\" }
                 $plugins = (Get-ChildItem "$appDir\plugins" | ForEach-Object { $_.Name }) -join ", "
                 Report "After the update: user plugin kept, nothing left over" ((Test-Path "$appDir\plugins\my-own\plugin.json") -and -not $left) "plugins: $plugins$(if ($left) { "; left: $left" })"
+                if ($Setup) {
+                    $entry = Get-ItemProperty $uninstallKey -ErrorAction SilentlyContinue
+                    Report "Installed version now 9.9.9" ((Test-Path $marker) -and $entry.DisplayVersion -eq "9.9.9") "UPDATE-MARKER.txt $(if (Test-Path $marker) { 'present' } else { 'missing' }); Apps & features: $($entry.DisplayVersion)"
+                }
                 if ($new) { Stop-Process -Id $new.Id -Force }
             }
         }
     }
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     Remove-Item Env:GRAPHYNE_UPDATE_URL, Env:GRAPHYNE_UPDATE_CURRENT
+}
+
+# 5. Uninstalling (an installed copy): everything the installer added goes; the user's data stays.
+if ($Setup) {
+    Get-Process graphyne -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$appDir\*" } | Stop-Process -Force
+    Start-Sleep -Seconds 1
+    Start-Process "$appDir\unins000.exe" -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait
+    # The uninstaller runs from a copy in %TEMP%: wait for it to finish.
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $deadline -and ((Test-Path "$appDir\graphyne.exe") -or (Test-Path "$appDir\unins000.exe"))) { Start-Sleep -Seconds 1 }
+    Start-Sleep -Seconds 2
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $gone = [ordered]@{
+        "graphyne.exe" = -not (Test-Path "$appDir\graphyne.exe")
+        "uninstall entry" = -not (Test-Path $uninstallKey)
+        "Start menu" = -not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Graphyne.lnk")
+        "PATH" = -not (($userPath -split ";") -contains $appDir)
+        "App Paths" = -not (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\graphyne.exe")
+        "Explorer menu" = -not (Test-Path "HKCU:\Software\Classes\Directory\shell\Graphyne") -and -not (Test-Path "HKCU:\Software\Classes\Directory\Background\shell\Graphyne")
+    }
+    $still = ($gone.GetEnumerator() | Where-Object { -not $_.Value } | ForEach-Object { $_.Key }) -join ", "
+    $rest = if (Test-Path $appDir) { (Get-ChildItem $appDir -Recurse -File | ForEach-Object { $_.FullName.Substring($appDir.Length + 1) }) -join ", " } else { "folder removed" }
+    Report "Uninstall removes what the installer added" (-not $still) "$(if ($still) { "still there: $still" } else { 'all gone' }); left in the folder: $rest"
+    Report "Uninstall keeps the user's data" (Test-Path "$env:APPDATA\Graphyne\session.json") "%APPDATA%\Graphyne\session.json $(if (Test-Path "$env:APPDATA\Graphyne\session.json") { 'kept' } else { 'gone' })"
 }
 
 # The fonts that ship inside Graphyne are the ones used (the runner has neither installed).

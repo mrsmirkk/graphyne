@@ -380,6 +380,57 @@ fn lua(file: &Path, dir: &Path, title: &str, root: &Path, progress: &dyn Fn(&str
     })
 }
 
+/// Get `lang`'s debugger ready ahead of time (the installer's language page,
+/// `graphyne --install-tools`): what debugging would download on first use is downloaded now.
+/// Returns what is ready ("CodeLLDB 1.12.3"), or `None` when the language needs nothing.
+/// The language's toolchain has to be installed first where the debugger comes from it.
+pub fn prefetch(lang: LanguageId, progress: &dyn Fn(&str)) -> Result<Option<String>, String> {
+    match lang {
+        LanguageId::Rust => codelldb_ready(progress).map(Some),
+        LanguageId::C | LanguageId::Cpp => {
+            // GDB with DAP is used when it is there; LLDB otherwise.
+            if let Some(gdb) = which("gdb").filter(|g| gdb_speaks_dap(g)) {
+                return Ok(Some(format!("GDB ({})", gdb.display())));
+            }
+            codelldb_ready(progress).map(Some)
+        }
+        LanguageId::JavaScript | LanguageId::TypeScript => {
+            progress(&format!("Downloading the JavaScript debugger (js-debug {JS_DEBUG_VERSION})…"));
+            js_debug_server().map(|_| Some(format!("js-debug {JS_DEBUG_VERSION}")))
+        }
+        LanguageId::Go => delve(progress).map(|p| Some(format!("Delve ({})", p.display()))),
+        LanguageId::CSharp => netcoredbg(progress).map(|_| Some(format!("netcoredbg {NETCOREDBG_VERSION}"))),
+        LanguageId::Php => {
+            let php = need("php", LanguageId::Php)?;
+            let info = crate::php::inspect(&php)?;
+            if info.xdebug {
+                return Ok(Some("Xdebug (PHP's own)".into()));
+            }
+            crate::php::xdebug_for(&info, progress).map(|_| Some("Xdebug".into()))
+        }
+        LanguageId::Lua => graphyne_core::lua::lua_debug(progress).map(|_| Some("lua-debug".into())),
+        LanguageId::Python => {
+            use graphyne_core::python_env::{self, Step};
+            let python = python_env::base_python().ok_or("Python isn't installed")?;
+            let step = |s: Step| {
+                progress(match s {
+                    Step::DownloadingUv => "Downloading uv (about 15 MB)…",
+                    _ => "Installing the Python debugger (debugpy)…",
+                })
+            };
+            python_env::private_debugpy(&python, &step).map(|_| Some("debugpy".into()))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn codelldb_ready(progress: &dyn Fn(&str)) -> Result<String, String> {
+    match which("codelldb") {
+        Some(p) => Ok(format!("CodeLLDB ({})", p.display())),
+        None => codelldb(progress).map(|_| format!("CodeLLDB {CODELLDB_VERSION}")),
+    }
+}
+
 fn free_port() -> Option<u16> {
     std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?.local_addr().ok().map(|a| a.port())
 }

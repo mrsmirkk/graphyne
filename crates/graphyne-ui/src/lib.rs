@@ -18,6 +18,7 @@ mod git_branches;
 mod git_log_view;
 mod rebase_view;
 mod hex_view;
+mod install_tools;
 mod history_view;
 mod http_panel;
 mod keymap;
@@ -66,6 +67,12 @@ pub fn run() {
     // A debug session started Graphyne as its adapter (PHP's Xdebug): serve it and leave.
     if graphyne_dap::bridge::serve_if_asked() {
         return;
+    }
+    // `graphyne --install-tools python,rust`: the installer's language page (no window).
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(install_tools::ARG) {
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+        std::process::exit(install_tools::run(&args[2..]));
     }
     let started = std::time::Instant::now();
     let trace = std::env::var_os("GRAPHYNE_STARTUP_TRACE").is_some();
@@ -281,7 +288,12 @@ pub(crate) fn restart_app(cx: &mut App) {
         }
         cx.update(|cx| {
             remember_everything(cx);
-            match start_new_copy() {
+            // An installed copy: the new version's installer replaces it and starts it again.
+            let started = match updater::pending_setup(cx) {
+                Some(setup) => graphyne_core::update::start_setup(&setup),
+                None => start_new_copy(),
+            };
+            match started {
                 Ok(()) => cx.quit(),
                 Err(e) => updater::failed(format!("Graphyne couldn't start the new version: {e}. Start {} yourself.", graphyne_core::update::exe_name()), cx),
             }

@@ -1,5 +1,6 @@
-# Builds the Windows (x64) release package on demand: Actions → "Windows package" → Run
-# workflow. The zip and its .sha256 are kept as the run's artifact, to be attached to a release.
+# Builds the Windows (x64) release packages on demand: Actions → "Windows package" → Run
+# workflow. The portable zip, the installer (Inno Setup) and their .sha256 files are kept as the
+# run's artifact, to be attached to a release.
 name: Windows package
 
 on:
@@ -22,9 +23,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
       - name: Package
         shell: pwsh
-        run: ./packaging/package-windows.ps1
+        run: ./packaging/package-windows.ps1 -Installer
 
       - uses: actions/upload-artifact@v7
         with:
@@ -32,4 +38,6 @@ jobs:
           path: |
             dist/*.zip
             dist/*.zip.sha256
+            dist/*-setup.exe
+            dist/*-setup.exe.sha256
           retention-days: 30

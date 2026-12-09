@@ -1,6 +1,8 @@
 # Builds and packages a portable Windows release of Graphyne into dist\.
-# Usage:  powershell -ExecutionPolicy Bypass -File packaging\package-windows.ps1 [-SkipBuild]
-param([switch]$SkipBuild)
+# Usage:  powershell -ExecutionPolicy Bypass -File packaging\package-windows.ps1 [-SkipBuild] [-Installer]
+# Also builds the installer (packaging\windows\graphyne.iss) when Inno Setup 6 is installed;
+# -Installer makes a missing Inno Setup an error.
+param([switch]$SkipBuild, [switch]$Installer)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
@@ -113,3 +115,22 @@ $exe = Get-Item (Join-Path $out "graphyne.exe")
 Write-Output ("Packaged {0}" -f $zip)
 Write-Output ("  graphyne.exe {0:N1} MB, zip {1:N1} MB, {2} crates listed" -f ($exe.Length / 1MB), ((Get-Item $zip).Length / 1MB), $crates.Count)
 Write-Output ("  sha256 {0}" -f $hash)
+
+# The installer: the same files, installed (Inno Setup 6).
+$iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") |
+    Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if ($iscc) {
+    # Windows' file version has four numbers: 0.1.0-alpha.22 -> 0.1.0.22.
+    $m = [regex]::Match($version, '^(\d+)\.(\d+)\.(\d+)(?:-[^.]*\.(\d+))?')
+    $numeric = "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value).$(if ($m.Groups[4].Success) { $m.Groups[4].Value } else { '0' })"
+    & $iscc /Q "/DAppVersion=$version" "/DNumericVersion=$numeric" "/DSourceDir=$out" "/DOutputDir=$dist" (Join-Path $root "packaging\windows\graphyne.iss")
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+    $setup = Join-Path $dist "$name-setup.exe"
+    $setupHash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+    Set-Content -Path "$setup.sha256" -Value "$setupHash  $name-setup.exe" -Encoding ascii
+    Write-Output ("Installer {0} ({1:N1} MB), sha256 {2}" -f $setup, ((Get-Item $setup).Length / 1MB), $setupHash)
+} elseif ($Installer) {
+    throw "Inno Setup 6 (ISCC.exe) isn't installed: https://jrsoftware.org/isinfo.php"
+} else {
+    Write-Output "No installer: Inno Setup 6 isn't installed (https://jrsoftware.org/isinfo.php)."
+}
