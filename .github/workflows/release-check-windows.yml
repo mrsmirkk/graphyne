@@ -98,3 +98,32 @@ jobs:
           name: release-check-windows-setup
           path: release-check-setup/
           retention-days: 14
+
+  # The wizard's windows, as a user goes through it in Russian (Python and JavaScript ticked on
+  # the language page): screenshots only, to look at.
+  setup-screens:
+    name: Windows installer's wizard (screenshots)
+    needs: package
+    if: ${{ !cancelled() && inputs.tag == '' && needs.package.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: graphyne-windows-x64
+          path: package
+
+      - name: Go through the wizard
+        shell: powershell
+        run: |
+          $setup = Get-ChildItem package\*-setup.exe | Select-Object -First 1
+          ./.github/scripts/windows-installer-screens.ps1 -Setup $setup.FullName -Out installer-screens -Lang ru
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: installer-screens
+          path: installer-screens/
+          retention-days: 14
