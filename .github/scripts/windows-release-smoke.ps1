@@ -388,6 +388,11 @@ public static class Pixels {
                 # The replaced graphyne.exe (running then) goes at the next start.
                 Start-Sleep -Seconds 3
                 $left = (Get-ChildItem $appDir -Recurse -Filter "*.old-update" | ForEach-Object { $_.Name }) -join ", "
+                # The downloaded installer goes once it has exited (it started this copy).
+                if ($Setup) {
+                    $deadline = (Get-Date).AddSeconds(30)
+                    while ((Get-Date) -lt $deadline -and (Test-Path "$env:APPDATA\Graphyne\update")) { Start-Sleep -Seconds 1 }
+                }
                 if (Test-Path "$env:APPDATA\Graphyne\update") { $left = "$left update\" }
                 $plugins = (Get-ChildItem "$appDir\plugins" | ForEach-Object { $_.Name }) -join ", "
                 Report "After the update: user plugin kept, nothing left over" ((Test-Path "$appDir\plugins\my-own\plugin.json") -and -not $left) "plugins: $plugins$(if ($left) { "; left: $left" })"

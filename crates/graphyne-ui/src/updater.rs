@@ -47,10 +47,19 @@ pub fn init(cx: &mut App) {
     if let Some(dir) = update::app_dir().filter(|_| !dev_build) {
         cx.background_spawn(async move { update::clean_up(&dir) }).detach();
     }
-    // The installer an update ran (it has finished: this is the copy it started).
+    // The installer an update ran. It started this copy and may still be finishing (its file is
+    // in use until it exits): try again for a minute.
     if let Some(state) = graphyne_core::session::state_dir() {
-        cx.background_spawn(async move {
-            let _ = std::fs::remove_dir_all(state.join("update"));
+        let dir = state.join("update");
+        cx.spawn(async move |cx| {
+            for _ in 0..30 {
+                let dir = dir.clone();
+                let gone = cx.background_spawn(async move { !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() }).await;
+                if gone {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
         })
         .detach();
     }
