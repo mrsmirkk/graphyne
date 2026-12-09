@@ -1,12 +1,14 @@
-# A published Windows release on a clean machine, the way a new user meets it: download the
-# zip from GitHub, check it against the SHA-256 the release lists, unpack it and start
-# graphyne.exe with nothing set up (its data goes to the usual %APPDATA%\Graphyne). Then the
-# main paths with a screenshot each: Welcome, a project, Go to File, the terminal, Run, Settings,
-# Plugins, quitting and the session coming back. Results go to <out-dir>; the run fails when
+# The Windows package on a clean machine, the way a new user meets it: the zip from a release
+# (checked against the SHA-256 GitHub lists and the .sha256 file) or a freshly built one, marked
+# as downloaded, unpacked and graphyne.exe started with nothing set up (its data goes to the usual
+# %APPDATA%\Graphyne). Then the main paths with a screenshot each: Welcome, a project, Go to
+# File, the terminal, Run, Settings, Plugins, quitting, the session coming back and (for a
+# package) updating itself through the card. Results go to <out-dir>; the run fails when
 # Graphyne exits early or a step's check doesn't hold.
 #   windows-release-smoke.ps1 -Tag v0.1.0-alpha.22 -Out smoke
-#   windows-release-smoke.ps1 -Build target\debug\graphyne.exe -Out smoke   (a build, no download)
-param([string]$Tag = "", [string]$Out = "smoke", [string]$Build = "")
+#   windows-release-smoke.ps1 -Package dist\Graphyne-...-windows-x64.zip -Out smoke
+#   windows-release-smoke.ps1 -Build target\debug\graphyne.exe -Out smoke   (a build, no package)
+param([string]$Tag = "", [string]$Out = "smoke", [string]$Build = "", [string]$Package = "")
 $ErrorActionPreference = "Stop"
 $repo = "mrsmirkk/graphyne"
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -27,16 +29,27 @@ if ($Build) {
     $exe = Get-Item $Build
     $version = "build"
 } else {
-if (-not $Tag) { $Tag = (gh api "repos/$repo/releases?per_page=1" --jq ".[0].tag_name") }
-$version = $Tag.TrimStart("v")
-$name = "Graphyne-$version-windows-x64.zip"
-$asset = gh api "repos/$repo/releases/tags/$Tag" --jq ".assets[] | select(.name == `"$name`")" | ConvertFrom-Json
-gh release download $Tag -R $repo -p $name -p "$name.sha256" -D $work --clobber
-$zip = Join-Path $work $name
-$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-$listed = ($asset.digest -replace "^sha256:", "").ToLower()
-$file = ((Get-Content "$zip.sha256" -Raw).Trim() -split "\s+")[0].ToLower()
-Report "Download $name ($([math]::Round($asset.size / 1MB, 1)) MB)" ($hash -eq $listed -and $hash -eq $file) "SHA-256 $hash; GitHub lists $listed, .sha256 has $file"
+if ($Package) {
+    $source = Get-Item $Package
+    $name = $source.Name
+    $version = $name -replace "^Graphyne-(.*)-windows-x64\.zip$", '$1'
+    Copy-Item $source.FullName, "$($source.FullName).sha256" $work
+    $zip = Join-Path $work $name
+    $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+    $file = ((Get-Content "$zip.sha256" -Raw).Trim() -split "\s+")[0].ToLower()
+    Report "Package $name ($([math]::Round($source.Length / 1MB, 1)) MB)" ($hash -eq $file) "SHA-256 $hash; .sha256 has $file"
+} else {
+    if (-not $Tag) { $Tag = (gh api "repos/$repo/releases?per_page=1" --jq ".[0].tag_name") }
+    $version = $Tag.TrimStart("v")
+    $name = "Graphyne-$version-windows-x64.zip"
+    $asset = gh api "repos/$repo/releases/tags/$Tag" --jq ".assets[] | select(.name == `"$name`")" | ConvertFrom-Json
+    gh release download $Tag -R $repo -p $name -p "$name.sha256" -D $work --clobber
+    $zip = Join-Path $work $name
+    $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+    $listed = ($asset.digest -replace "^sha256:", "").ToLower()
+    $file = ((Get-Content "$zip.sha256" -Raw).Trim() -split "\s+")[0].ToLower()
+    Report "Download $name ($([math]::Round($asset.size / 1MB, 1)) MB)" ($hash -eq $listed -and $hash -eq $file) "SHA-256 $hash; GitHub lists $listed, .sha256 has $file"
+}
 # As from a browser: the zip carries the internet zone mark, like a real download.
 Set-Content -Path $zip -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
 $app = Join-Path $work "app"
@@ -46,6 +59,9 @@ Report "Unpack" ($null -ne $exe) $(if ($exe) { $exe.FullName.Replace($work, "<wo
 if (-not $exe) { exit 1 }
 $files = (Get-ChildItem $exe.Directory -Recurse -File | ForEach-Object { $_.FullName.Substring($exe.Directory.FullName.Length + 1) }) -join ", "
 "package: $files" | Out-File "$Out\package.txt"
+$notices = Join-Path $exe.Directory "THIRD-PARTY-NOTICES.md"
+$noticeText = if (Test-Path $notices) { Get-Content $notices -Raw -Encoding UTF8 } else { "" }
+Report "Licences in the package" ($noticeText -match "JetBrains Mono 2\.304 and Inter 4\.1" -and $noticeText -notmatch "\([A-Za-z]:\\") "THIRD-PARTY-NOTICES.md lists the fonts, no build paths"
 }
 
 # ---------------------------------------------------------------- driving the window
@@ -65,6 +81,15 @@ public static class Win {
         var list = new System.Collections.Generic.List<IntPtr>();
         EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) list.Add(h); return true; }, IntPtr.Zero);
         return list.ToArray();
+    }
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+    public static void Click(int x, int y) {
+        SetCursorPos(x, y); System.Threading.Thread.Sleep(300);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(300); SetCursorPos(5, 5);
     }
     public static string Title(IntPtr h) { var s = new System.Text.StringBuilder(256); GetWindowText(h, s, 256); return s.ToString(); }
     public static void Front(IntPtr h) {
@@ -175,6 +200,110 @@ if (Alive $p "Session restored") {
     Shot "08-reopened"
     Report "Session restored" ((Title $p) -match "demo") "window: $(Title $p)"
     Stop-Process -Id $p.Id -Force
+}
+
+# 4. Updating itself, as a user does it (a package, not a build): a newer release (this package
+# again as 9.9.9, with a marker file, in a local release list) brings up the card; Update, then
+# Restart now. The new copy reopens the project; a plugin the user put next to graphyne.exe stays.
+if (-not $Build) {
+    # Bitmap and Color live in different assemblies in Windows PowerShell and in pwsh: by location.
+    Add-Type -ReferencedAssemblies ([System.Drawing.Bitmap].Assembly.Location), ([System.Drawing.Color].Assembly.Location) @'
+using System;
+using System.Drawing;
+public static class Pixels {
+    // The centre of the rows of w x h at (x0, y0) on the screen that have 40 or more pixels
+    // of the colour rgb: the card's primary button. Null when there are none.
+    public static int[] Button(int x0, int y0, int w, int h, int rgb) {
+        using (var bmp = new Bitmap(w, h)) {
+            using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(x0, y0, 0, 0, bmp.Size);
+            int minX = int.MaxValue, maxX = -1, minY = int.MaxValue, maxY = -1;
+            for (int y = 0; y < h; y++) {
+                int n = 0, a = int.MaxValue, b = -1;
+                for (int x = 0; x < w; x++) {
+                    var c = bmp.GetPixel(x, y);
+                    if (((c.R << 16) | (c.G << 8) | c.B) == rgb) { n++; a = Math.Min(a, x); b = x; }
+                }
+                if (n >= 40) { minY = Math.Min(minY, y); maxY = y; minX = Math.Min(minX, a); maxX = Math.Max(maxX, b); }
+            }
+            return maxY < 0 ? null : new int[] { x0 + (minX + maxX) / 2, y0 + (minY + maxY) / 2 };
+        }
+    }
+}
+'@
+    # The card sits in the window's bottom-right corner; its primary button has the accent colour.
+    function Click-Button($proc, [string]$step, [int]$seconds) {
+        $at = $null
+        for ($i = 0; $i -lt $seconds -and -not $at; $i++) {
+            $h = [Win]::Windows([uint32]$proc.Id) | Select-Object -First 1
+            if ($h) {
+                [Win]::Front($h); Start-Sleep -Milliseconds 300
+                $r = New-Object Win+RECT
+                [Win]::GetWindowRect($h, [ref]$r) | Out-Null
+                $x0 = [Math]::Max($r.Left, $r.Right - 470); $y0 = [Math]::Max($r.Top, $r.Bottom - 320)
+                $at = [Pixels]::Button($x0, $y0, $r.Right - $x0, $r.Bottom - 20 - $y0, 0x3F86F6)
+            }
+            if (-not $at) { Start-Sleep -Seconds 1 }
+        }
+        if (-not $at) { Report $step $false "no card button found"; return $false }
+        [Win]::Click($at[0], $at[1])
+        Report $step $true "clicked at $($at[0]),$($at[1])"
+        return $true
+    }
+
+    $newName = "Graphyne-9.9.9-windows-x64"
+    $newDir = Join-Path $work "new"
+    Expand-Archive $zip -DestinationPath $newDir -Force
+    Set-Content (Join-Path $newDir "UPDATE-MARKER.txt") "9.9.9"
+    $newZip = Join-Path $work "$newName.zip"
+    Compress-Archive -Path (Join-Path $newDir "*") -DestinationPath $newZip -Force
+    $newSha = (Get-FileHash $newZip -Algorithm SHA256).Hash.ToLower()
+    $fileUrl = { param($path) "file:///" + ($path -replace "\\", "/") }
+    $list = Join-Path $work "releases.json"
+    $json = '[{"tag_name":"v9.9.9","draft":false,"html_url":"' + (& $fileUrl $work) + '","assets":[{"name":"' + "$newName.zip" +
+        '","browser_download_url":"' + (& $fileUrl $newZip) + '","size":' + (Get-Item $newZip).Length + ',"digest":"sha256:' + $newSha + '"}]}]'
+    Set-Content $list $json -Encoding ascii
+    $appDir = $exe.Directory.FullName
+    New-Item -ItemType Directory -Force "$appDir\plugins\my-own" | Out-Null
+    Set-Content "$appDir\plugins\my-own\plugin.json" '{ "id": "my-own", "name": "My own", "version": "0.1.0" }'
+
+    $env:GRAPHYNE_UPDATE_URL = & $fileUrl $list
+    $env:GRAPHYNE_UPDATE_CURRENT = "9.9.8"
+    $p = Start-Graphyne "update"
+    if (Alive $p "Update offered") {
+        # The first check runs 20 s after the start.
+        if (Click-Button $p "Update offered, Update clicked" 60) {
+            Shot "09-update-card"
+            $marker = Join-Path $appDir "UPDATE-MARKER.txt"
+            $deadline = (Get-Date).AddSeconds(60)
+            while ((Get-Date) -lt $deadline -and -not (Test-Path $marker)) { Start-Sleep -Seconds 1 }
+            Report "Package checked and put in place" (Test-Path $marker) "UPDATE-MARKER.txt $(if (Test-Path $marker) { 'present' } else { 'missing' }) next to graphyne.exe"
+            Start-Sleep -Seconds 2
+            Shot "10-update-ready"
+            if (Click-Button $p "Restart now clicked" 20) {
+                $p.WaitForExit(20000) | Out-Null
+                $new = $null
+                $deadline = (Get-Date).AddSeconds(30)
+                while ((Get-Date) -lt $deadline -and -not $new) {
+                    $new = Get-Process graphyne -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $p.Id -and $_.Path -eq $exe.FullName } | Select-Object -First 1
+                    if (-not $new) { Start-Sleep -Seconds 1 }
+                }
+                $deadline = (Get-Date).AddSeconds(30)
+                while ($new -and (Get-Date) -lt $deadline -and -not [Win]::Windows([uint32]$new.Id).Count) { Start-Sleep -Milliseconds 500 }
+                Start-Sleep -Seconds 4
+                $t = if ($new) { Title $new } else { "" }
+                Report "Restarted into the new copy" ($p.HasExited -and $new -and $t -match "demo") "old copy $(if ($p.HasExited) { "exited (code $($p.ExitCode))" } else { 'still running' }); new: $(if ($new) { $new.Id } else { 'none' }), window: $t"
+                Shot "11-update-restarted"
+                # The replaced graphyne.exe (running then) goes at the next start.
+                Start-Sleep -Seconds 3
+                $left = (Get-ChildItem $appDir -Recurse -Filter "*.old-update" | ForEach-Object { $_.Name }) -join ", "
+                $plugins = (Get-ChildItem "$appDir\plugins" | ForEach-Object { $_.Name }) -join ", "
+                Report "After the update: user plugin kept, nothing left over" ((Test-Path "$appDir\plugins\my-own\plugin.json") -and -not $left) "plugins: $plugins$(if ($left) { "; left: $left" })"
+                if ($new) { Stop-Process -Id $new.Id -Force }
+            }
+        }
+    }
+    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+    Remove-Item Env:GRAPHYNE_UPDATE_URL, Env:GRAPHYNE_UPDATE_CURRENT
 }
 
 # The fonts that ship inside Graphyne are the ones used (the runner has neither installed).

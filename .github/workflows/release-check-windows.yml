@@ -1,29 +1,50 @@
-# A published Windows release on a clean runner, as a new user gets it: Actions → "Release
-# check (Windows)" → Run workflow, with a tag (empty: the newest release). Screenshots and logs
-# are kept as the run's artifact.
+# The Windows package on a clean runner, as a new user gets it: Actions → "Release check
+# (Windows)" → Run workflow. With a tag, that release's zip is downloaded and checked against the
+# SHA-256 GitHub lists; without one, the zip is built from this branch (what the next release
+# will ship) by the "Windows package" workflow. Then it is unpacked and started with nothing set
+# up, driven through its main paths and updated through the card
+# (.github/scripts/windows-release-smoke.ps1). Screenshots and logs are kept as the run's artifact.
 name: Release check (Windows)
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag (empty for the newest)
+        description: Release tag (empty to build the package from this branch)
         required: false
         default: ""
 
 jobs:
+  package:
+    if: inputs.tag == ''
+    uses: ./.github/workflows/package-windows.yml
+
   check:
-    name: Release on a clean Windows
+    name: Windows on a clean runner
+    needs: package
+    if: ${{ !cancelled() && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check the release
+      - uses: actions/download-artifact@v4
+        if: inputs.tag == ''
+        with:
+          name: graphyne-windows-x64
+          path: package
+
+      - name: Check the package
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./.github/scripts/windows-release-smoke.ps1 -Tag "${{ inputs.tag }}" -Out release-check
+        run: |
+          if ("${{ inputs.tag }}") {
+              ./.github/scripts/windows-release-smoke.ps1 -Tag "${{ inputs.tag }}" -Out release-check
+          } else {
+              $zip = Get-ChildItem package\*.zip | Select-Object -First 1
+              ./.github/scripts/windows-release-smoke.ps1 -Package $zip.FullName -Out release-check
+          }
 
       - uses: actions/upload-artifact@v4
         if: always()

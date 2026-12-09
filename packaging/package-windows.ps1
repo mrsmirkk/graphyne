@@ -93,7 +93,7 @@ $notices.Add("they are listed in third_party/gpui/GRAPHYNE-CHANGES.md of the Gra
 $notices.Add("")
 $crates = cargo tree -p graphyne -e normal,build --target x86_64-pc-windows-msvc --prefix none --format "{p}|{l}" |
     Where-Object { $_ -notmatch "\(\*\)" -and $_ -match "\|" } |
-    ForEach-Object { ($_ -replace " \(proc-macro\)", "") -replace " \(D:.*?\)", "" } |
+    ForEach-Object { ($_ -replace " \(proc-macro\)", "") -replace " \([A-Za-z]:\\.*?\)", "" } |
     Sort-Object -Unique
 $notices.Add("| Crate | Licence |")
 $notices.Add("| --- | --- |")

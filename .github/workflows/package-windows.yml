@@ -1,0 +1,35 @@
+# Builds the Windows (x64) release package on demand: Actions → "Windows package" → Run
+# workflow. The zip and its .sha256 are kept as the run's artifact, to be attached to a release.
+name: Windows package
+
+on:
+  workflow_dispatch:
+  # Also built by "Release check (Windows)" when it checks the current sources.
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Build and package
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Package
+        shell: pwsh
+        run: ./packaging/package-windows.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graphyne-windows-x64
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          retention-days: 30
