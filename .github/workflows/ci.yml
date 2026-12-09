@@ -70,6 +70,14 @@ jobs:
       - name: Tests
         run: cargo test --locked --workspace --no-fail-fast
 
+      # An update from a local release list over a running copy: download, SHA-256, unpack,
+      # put in place; a read-only folder is refused.
+      - name: Update of a Linux folder
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          cargo build --locked -p graphyne-core --example update_check
+          bash .github/scripts/linux-update.sh target/debug/examples/update_check
+
       # The real window on a virtual screen with Mesa's software Vulkan; screenshots and logs
       # are kept as the run's "linux-smoke" artifact.
       - name: Smoke test on a virtual screen

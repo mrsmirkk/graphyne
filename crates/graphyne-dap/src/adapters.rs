@@ -582,7 +582,7 @@ const JS_DEBUG_SHA256: &str = "c72fab31bcbfdce6ad1f42adfd28eff8d4681dd3b03b5e2e6
 
 /// A Windows system tool by full path: `tar` and `curl` from Git or MSYS on PATH take
 /// `C:\…` for a remote host.
-use graphyne_core::download::{sha256_hex, system_tool};
+use graphyne_core::download::{curl_error, sha256_hex, system_tool};
 
 /// `dapDebugServer.js` of js-debug: `GRAPHYNE_JS_DEBUG_PATH` (the unpacked `js-debug` folder or
 /// the script itself), else Graphyne's copy, downloaded and checked on first use.
@@ -606,7 +606,7 @@ fn js_debug_server() -> Result<PathBuf, String> {
         .arg(&url)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| failed(&e.to_string()))?;
+        .map_err(|e| failed(&curl_error(e)))?;
     if !out.status.success() {
         let _ = std::fs::remove_file(&archive);
         return Err(failed(String::from_utf8_lossy(&out.stderr).trim()));

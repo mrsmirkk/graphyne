@@ -662,8 +662,8 @@ cargo build --release          # → target/release/graphyne
 Graphyne draws with Vulkan: the graphics driver must provide it (Mesa's `mesa-vulkan-drivers`
 does for Intel and AMD; also software rendering, slowly), and the package needs `libxkbcommon-x11`
 (already there on GNOME and KDE desktops; `libxkbcommon-x11-0` on a minimal Ubuntu or Debian and
-in WSL). On Linux it keeps its data in
-`~/.local/share/graphyne` and extensions' settings in `~/.config/graphyne`; passwords go to the
+in WSL), and `curl` for updates and the tools Graphyne downloads (not always on Ubuntu Desktop).
+On Linux it keeps its data in `~/.local/share/graphyne` and extensions' settings in `~/.config/graphyne`; passwords go to the
 desktop's Secret Service (GNOME Keyring, KWallet). `packaging/package-linux.sh` writes
 `dist/Graphyne-<version>-linux-x64.tar.gz`; `install-desktop-entry.sh` inside it adds Graphyne to
 the application menu. The *Linux package* workflow in Actions builds the same package on Ubuntu

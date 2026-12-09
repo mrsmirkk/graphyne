@@ -952,7 +952,7 @@ fn send_in(request: &Prepared, cancel: &AtomicBool, work: &Path) -> Result<Respo
     cmd.args(["-w", "%{http_code}\t%{time_total}\t%{num_redirects}\t%{url_effective}"]);
     cmd.arg("--url").arg(&request.url);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("Couldn't start curl: {e}"))?;
+    let mut child = cmd.spawn().map_err(crate::download::curl_error)?;
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();

@@ -42,7 +42,8 @@
   glibc 2.35 или новее (Ubuntu 22.04, Debian 12, Fedora 36 и новее) и библиотека
   `libxkbcommon-x11` — в GNOME и KDE она уже есть, на минимальной системе и в WSL поставьте
   `libxkbcommon-x11-0` (Fedora: `libxkbcommon-x11`). Без неё `./graphyne` сразу пишет
-  «error while loading shared libraries: libxkbcommon-x11.so.0».
+  «error while loading shared libraries: libxkbcommon-x11.so.0». Для обновлений и скачивания
+  отладчиков и серверов нужен `curl` (в Ubuntu Desktop его может не быть: `sudo apt install curl`).
 - **Где данные:** `~/.local/share/graphyne` — настройки, сессия, скачанные отладчики и серверы;
   `~/.config/graphyne` — настройки расширений и ваш `init.lua`.
 - **Пароли** подключений к базам хранятся в Secret Service рабочего стола (GNOME Keyring,

@@ -280,7 +280,7 @@ pub(crate) fn restart_app(cx: &mut App) {
             remember_everything(cx);
             match start_new_copy() {
                 Ok(()) => cx.quit(),
-                Err(e) => updater::failed(format!("Graphyne couldn't start the new version: {e}. Start graphyne.exe yourself."), cx),
+                Err(e) => updater::failed(format!("Graphyne couldn't start the new version: {e}. Start {} yourself.", graphyne_core::update::exe_name()), cx),
             }
         })
         .ok();

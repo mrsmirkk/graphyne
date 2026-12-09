@@ -183,6 +183,88 @@ if alive $pid "Session restored" reopen; then
     report "Session restored" "$([[ "$t" == *demo* ]] && echo 1 || echo 0)" "window: $t"
 fi
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
+
+# 4. Updating itself, as a user does it: a newer release (this package again as 9.9.9, with a
+# marker file, in a local release list) brings up the card; Update, then Restart now. The new
+# copy reopens the project; a plugin the user put next to graphyne stays.
+newname="Graphyne-9.9.9-linux-x64"
+mkdir -p "$work/new"
+tar -xzf "$pkg" -C "$work/new" && mv "$work/new/${name%.tar.gz}" "$work/new/$newname"
+echo 9.9.9 > "$work/new/$newname/UPDATE-MARKER"
+tar -czf "$work/$newname.tar.gz" -C "$work/new" "$newname"
+newsha="$(sha256sum "$work/$newname.tar.gz" | cut -d' ' -f1)"
+cat > "$work/releases.json" <<JSON
+[{"tag_name":"v9.9.9","draft":false,"html_url":"file://$work","assets":[
+  {"name":"$newname.tar.gz","browser_download_url":"file://$work/$newname.tar.gz","size":$(stat -c%s "$work/$newname.tar.gz"),"digest":"sha256:$newsha"}]}]
+JSON
+mkdir -p "$dir/plugins/my-own"
+echo '{ "id": "my-own", "name": "My own", "version": "0.1.0" }' > "$dir/plugins/my-own/plugin.json"
+
+# The card's primary button (Update, then Restart now): the widest rows of the accent colour in
+# the window's bottom-right corner, where the card is. Prints "x y" on the screen.
+button() {
+    local w x y wd ht
+    w="$(win "$1")"; [[ -n "$w" ]] || return 1
+    eval "$(xdotool getwindowgeometry --shell "$w" | sed -E 's/^(X|Y|WIDTH|HEIGHT)=/G\1=/' | grep '^G')"
+    import -window root "$work/card.png" 2>/dev/null
+    python3 - "$work/card.png" $((GX + GWIDTH - 470)) $((GY + GHEIGHT - 320)) $((GX + GWIDTH)) $((GY + GHEIGHT - 20)) <<'PY'
+import subprocess, sys
+png, x0, y0, x1, y1 = sys.argv[1], *map(int, sys.argv[2:])
+txt = subprocess.run(["convert", png, "-crop", f"{x1 - x0}x{y1 - y0}+{x0}+{y0}", "+repage", "-depth", "8", "txt:-"], capture_output=True, text=True).stdout
+rows = {}
+for line in txt.splitlines()[1:]:
+    if "#3F86F6" in line.upper():
+        x, y = map(int, line.split(":")[0].split(","))
+        rows.setdefault(y, []).append(x)
+wide = {y: xs for y, xs in rows.items() if len(xs) >= 40}
+if not wide:
+    sys.exit(1)
+xs = [x for v in wide.values() for x in v]
+print(x0 + (min(xs) + max(xs)) // 2, y0 + (min(wide) + max(wide)) // 2)
+PY
+}
+click_button() { # pid what wait-seconds
+    local at
+    for _ in $(seq "$3"); do
+        at="$(button "$1")" && break
+        sleep 1
+    done
+    [[ -n "$at" ]] || { report "$2" 0 "no card button found"; return 1; }
+    front "$1"
+    # Then away: a button under the pointer has its hover colour.
+    xdotool mousemove ${at% *} ${at#* } sleep 0.3 click 1 sleep 0.3 mousemove 5 5
+    report "$2" 1 "clicked at $at"
+}
+
+export GRAPHYNE_UPDATE_URL="file://$work/releases.json" GRAPHYNE_UPDATE_CURRENT=9.9.8
+start update
+if alive $pid "Update offered" update; then
+    # The first check runs 20 s after the start.
+    if click_button $pid "Update offered, Update clicked" 60; then
+        shot 09-update-card
+        for _ in $(seq 60); do [[ -f "$dir/UPDATE-MARKER" ]] && break; sleep 1; done
+        report "Package checked and put in place" "$([[ -f "$dir/UPDATE-MARKER" ]] && echo 1 || echo 0)" "UPDATE-MARKER $([[ -f "$dir/UPDATE-MARKER" ]] && echo present || echo missing) in ~/Applications/${name%.tar.gz}"
+        sleep 2
+        shot 10-update-ready
+        old=$pid
+        if click_button $old "Restart now clicked" 20; then
+            for _ in $(seq 20); do kill -0 $old 2>/dev/null || break; sleep 1; done
+            wait $old 2>/dev/null; code=$?
+            pid=""
+            for _ in $(seq 30); do pid="$(pgrep -n -f "$bin --reopen-session")" && break; sleep 1; done
+            for _ in $(seq 30); do [[ -n "$pid" && -n "$(win "$pid")" ]] && break; sleep 1; done
+            sleep 4
+            t="$( [[ -n "$pid" ]] && title "$pid")"
+            report "Restarted into the new copy" "$([[ -n "$pid" && "$t" == *demo* ]] && ! kill -0 $old 2>/dev/null && echo 1 || echo 0)" "old copy exited (code $code); new: ${pid:-none}, window: ${t:-none}"
+            shot 11-update-restarted
+            left="$(find "$dir" -name '*.old-update' | tr '\n' ' ')"
+            report "After the update: user plugin kept, nothing left over" "$([[ -f "$dir/plugins/my-own/plugin.json" && -x "$bin" && -z "$left" ]] && echo 1 || echo 0)" "plugins: $(ls "$dir/plugins" | tr '\n' ' ')${left:+; left: $left}"
+            [[ -n "$pid" ]] && { kill $pid 2>/dev/null; for _ in $(seq 10); do kill -0 $pid 2>/dev/null || break; sleep 1; done; }
+        fi
+    fi
+fi
+kill $pid 2>/dev/null; wait $pid 2>/dev/null
+unset GRAPHYNE_UPDATE_URL GRAPHYNE_UPDATE_CURRENT
 kill $wm 2>/dev/null
 
 # The fonts that ship inside Graphyne are the ones used.
@@ -191,7 +273,7 @@ report "Bundled fonts used (Inter, JetBrains Mono)" "$([[ "$fonts" == *"interfac
 
 # Errors and panics in the logs. Xvfb's virtual mouse has no scroll wheel, which gpui logs as
 # "Found no xinput mouse pointers" (a real mouse or touchpad has one): not counted.
-grep -HE "panicked|\bERROR\b" "$out"/welcome.log "$out"/project.log "$out"/reopen.log | grep -v "Found no xinput mouse pointers" > "$out/log-errors.txt"
+grep -HE "panicked|\bERROR\b" "$out"/welcome.log "$out"/project.log "$out"/reopen.log "$out"/update.log | grep -v "Found no xinput mouse pointers" > "$out/log-errors.txt"
 report "No panics or errors in the logs" "$([[ ! -s "$out/log-errors.txt" ]] && echo 1 || echo 0)" "$(wc -l < "$out/log-errors.txt") lines"
 
 {

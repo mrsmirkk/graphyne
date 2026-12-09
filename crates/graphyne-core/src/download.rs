@@ -18,6 +18,16 @@ pub fn system_tool(name: &str) -> PathBuf {
     }
 }
 
+/// Why curl didn't start: not installed (a minimal Linux has none; Windows 10+ and macOS
+/// always do) says so and what to install, anything else as it is.
+pub fn curl_error(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        "curl isn't installed, and Graphyne downloads with it: install the curl package (sudo apt install curl, sudo dnf install curl)".to_string()
+    } else {
+        format!("curl: {e}")
+    }
+}
+
 pub fn sha256_hex(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -46,7 +56,7 @@ fn curl(url: &str, to: &Path) -> Result<(), String> {
             .arg(to)
             .arg(url)
             .output()
-            .map_err(|e| format!("curl: {e}"))?;
+            .map_err(curl_error)?;
         if out.status.success() {
             return Ok(());
         }
@@ -76,7 +86,7 @@ pub fn get_text(url: &str, headers: &[&str]) -> Result<String, String> {
     for header in headers {
         cmd.arg("-H").arg(header);
     }
-    let out = cmd.arg(url).output().map_err(|e| format!("curl: {e}"))?;
+    let out = cmd.arg(url).output().map_err(curl_error)?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if err.is_empty() { format!("curl failed ({})", out.status) } else { err });
@@ -129,4 +139,14 @@ pub fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
     }
     let out = hidden(&system_tool("tar")).arg("-xf").arg(archive).arg("-C").arg(into).output().map_err(|e| format!("tar: {e}"))?;
     if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_missing_curl_says_what_to_install() {
+        let e = super::curl_error(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert!(e.contains("install the curl package"), "{e}");
+        assert_eq!(super::curl_error(std::io::Error::other("busy")), "curl: busy");
+    }
 }
