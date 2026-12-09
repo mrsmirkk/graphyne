@@ -22,6 +22,18 @@ $work = Join-Path $env:RUNNER_TEMP "graphyne-release"
 New-Item -ItemType Directory -Force $work | Out-Null
 $results = New-Object System.Collections.Generic.List[string]
 $failed = 0
+# A program started directly (CreateProcess, as a launcher or Graphyne's own update does; not
+# ShellExecute, which asks "Run this file?" for a downloaded one and waits for a click nobody
+# gives here), waited for at most $seconds. Its exit code, or $null when it was killed.
+function Invoke-Program([string]$path, [string]$arguments, [int]$seconds) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo $path
+    $psi.Arguments = $arguments
+    $psi.UseShellExecute = $false
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($proc.WaitForExit($seconds * 1000)) { return $proc.ExitCode }
+    $proc.Kill()
+    return $null
+}
 function Report([string]$step, [bool]$ok, [string]$note = "") {
     $line = "| $step | $(if ($ok) { '✅' } else { '❌' }) | $note |"
     $script:results.Add($line)
@@ -44,10 +56,10 @@ if ($Build) {
     Report "Installer $name ($([math]::Round($source.Length / 1MB, 1)) MB)" ($hash -eq $file) "SHA-256 $hash; .sha256 has $file"
     # As from a browser.
     Set-Content -Path $setupExe -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
-    $run = Start-Process $setupExe -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", '/COMPONENTS=""', '/TASKS="addtopath,contextmenu"', "/LOG=`"$Out\setup-install.log`"") -Wait -PassThru
+    $code = Invoke-Program $setupExe "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /COMPONENTS= /TASKS=addtopath,contextmenu /LOG=`"$Out\setup-install.log`"" 300
     $appDir = "$env:LOCALAPPDATA\Programs\Graphyne"
     $exe = Get-Item "$appDir\graphyne.exe" -ErrorAction SilentlyContinue
-    Report "Install for the current user (no administrator rights)" ($run.ExitCode -eq 0 -and $exe -and (Test-Path "$appDir\unins000.exe")) "exit code $($run.ExitCode); %LOCALAPPDATA%\Programs\Graphyne: $((Get-ChildItem $appDir -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ')"
+    Report "Install for the current user (no administrator rights)" ($code -eq 0 -and $exe -and (Test-Path "$appDir\unins000.exe")) "exit code $(if ($null -eq $code) { 'none: still running after 5 minutes, killed (see setup-install.log)' } else { $code }); %LOCALAPPDATA%\Programs\Graphyne: $((Get-ChildItem $appDir -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ')"
     if (-not $exe) { exit 1 }
     $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{2687A74A-0E4A-41C1-B15D-80D239D453E9}_is1"
     $entry = Get-ItemProperty $uninstallKey -ErrorAction SilentlyContinue
@@ -68,7 +80,8 @@ if ($Build) {
     # their debuggers and language servers, into a separate data folder.
     $toolsState = Join-Path $work "tools-state"
     $env:GRAPHYNE_STATE_DIR = $toolsState
-    $t = Start-Process $exe.FullName -ArgumentList @("--install-tools", "javascript,python", "--no-wait") -Wait -PassThru -RedirectStandardOutput "$Out\install-tools.out" -RedirectStandardError "$Out\install-tools.log"
+    $t = Start-Process $exe.FullName -ArgumentList @("--install-tools", "javascript,python", "--no-wait") -PassThru -RedirectStandardOutput "$Out\install-tools.out" -RedirectStandardError "$Out\install-tools.log"
+    if (-not $t.WaitForExit(900000)) { $t.Kill() }
     Remove-Item Env:GRAPHYNE_STATE_DIR
     $toolsOut = Get-Content "$Out\install-tools.out" -Raw -ErrorAction SilentlyContinue
     $summaryLines = ($toolsOut -split "`n" | Where-Object { $_ -match "^\s+(ok|FAILED)\s" } | ForEach-Object { $_.Trim() }) -join "; "
@@ -394,7 +407,7 @@ public static class Pixels {
 if ($Setup) {
     Get-Process graphyne -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$appDir\*" } | Stop-Process -Force
     Start-Sleep -Seconds 1
-    Start-Process "$appDir\unins000.exe" -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait
+    Invoke-Program "$appDir\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$Out\setup-uninstall.log`"" 120 | Out-Null
     # The uninstaller runs from a copy in %TEMP%: wait for it to finish.
     $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline -and ((Test-Path "$appDir\graphyne.exe") -or (Test-Path "$appDir\unins000.exe"))) { Start-Sleep -Seconds 1 }

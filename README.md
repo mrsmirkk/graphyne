@@ -484,16 +484,30 @@ Have an idea? Open an issue.
 
 ## Install
 
-1. Download `Graphyne-<version>-windows-x64.zip` from the [Releases](../../releases) page.
-2. Unpack it anywhere and run `graphyne.exe`. There is no installer. Graphyne keeps its own data in
-   `%APPDATA%\Graphyne` (settings, recent projects, session) and `~/.config/graphyne` (extensions'
-   settings, your `init.lua`); in a project it only adds `.graphyne/` (breakpoints) and, for Python,
-   `.venv`.
+**Installer (recommended):** download `Graphyne-<version>-windows-x64-setup.exe` from the
+[Releases](../../releases) page and run it. It installs for you alone (no administrator rights,
+`%LOCALAPPDATA%\Programs\Graphyne`) or, if you choose, for everyone (Program Files); the folder
+can be changed. It adds Graphyne to the Start menu, optionally to the desktop, to PATH
+(`graphyne <folder>` in a terminal, Win+R `graphyne`) and to Explorer's folder menu (**Open with
+Graphyne**), and it can be uninstalled from Settings → Apps. Its **language page** gets the
+languages you tick ready to use: the missing compiler or runtime through winget (Python, Node.js,
+Go, Rust, GCC/GDB and clangd, .NET SDK, a JDK, Scala CLI, PHP, Ruby, Dart, lua-language-server; the
+Kotlin compiler from JetBrains), then the debugger and the language server. What is already
+installed is kept; run the installer again to add languages. The same is available as
+`graphyne --install-tools python,rust,…`.
 
-**"Windows protected your PC" / "Unknown publisher":** `graphyne.exe` isn't code-signed yet, so
-SmartScreen warns the first time you run a downloaded copy. Click **More info → Run anyway**. To
-get no warning at all, unblock the zip before unpacking it: right-click → **Properties** → tick
-**Unblock** (or `Unblock-File Graphyne-<version>-windows-x64.zip` in PowerShell).
+**Portable:** download `Graphyne-<version>-windows-x64.zip`, unpack it anywhere and run
+`graphyne.exe` (from a USB stick too).
+
+Graphyne keeps its own data in `%APPDATA%\Graphyne` (settings, recent projects, session, the
+tools it downloads) and `~/.config/graphyne` (extensions' settings, your `init.lua`); in a project
+it only adds `.graphyne/` (breakpoints) and, for Python, `.venv`.
+
+**"Windows protected your PC" / "Unknown publisher":** Graphyne isn't code-signed yet, so
+SmartScreen warns the first time you run a downloaded installer or `graphyne.exe`. Click **More
+info → Run anyway**. For the zip you can unblock it before unpacking instead: right-click →
+**Properties** → tick **Unblock** (or `Unblock-File Graphyne-<version>-windows-x64.zip` in
+PowerShell).
 
 You can also start it with a folder: `graphyne.exe "C:\path\to\project"`, or drop a folder onto
 `graphyne.exe` in Explorer.
@@ -501,7 +515,9 @@ You can also start it with a folder: `graphyne.exe "C:\path\to\project"`, or dro
 **Updates:** Graphyne looks for a newer release here at start and twice a day, and a card offers
 it. **Update** downloads the package, checks it against the SHA-256 GitHub lists for it and puts it
 over the copy you run (your settings live elsewhere and plugins you installed stay); **Restart
-now** saves your files and reopens your projects in the new version. **Check for Updates…** is in
+now** saves your files and reopens your projects in the new version. An installed copy gets the
+new installer instead, which **Restart now** runs silently over it (an all-users install asks for
+administrator rights). **Check for Updates…** is in
 the ☰ menu; Settings → Startup turns the automatic check off. A copy built from source (running
 from `target/`) only points to the release.
 
