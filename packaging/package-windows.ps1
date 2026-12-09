@@ -67,7 +67,7 @@ $notices.Add("Built into the program (https://github.com/JetBrains/JetBrainsMono
 $notices.Add("")
 foreach ($ofl in "JetBrainsMono-OFL.txt", "Inter-OFL.txt") {
     $notices.Add('```')
-    $notices.Add((Get-Content (Join-Path $root "assetsonts\$ofl") -Raw -Encoding UTF8).Trim())
+    $notices.Add((Get-Content (Join-Path $root "assets\fonts\$ofl") -Raw -Encoding UTF8).Trim())
     $notices.Add('```')
     $notices.Add("")
 }
