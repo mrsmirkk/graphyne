@@ -73,6 +73,8 @@ en.SystemGroup=Integration:
 ru.SystemGroup=Интеграция с системой:
 en.LangsGroup=Languages to get ready
 ru.LangsGroup=Подготовить языки
+en.TypeCustom=Languages of your choice
+ru.TypeCustom=Выбранные языки
 en.LangsHint=For each language you tick, Setup installs what is missing: the compiler or runtime (through winget, Windows' package manager; some ask for administrator rights), the debugger and the language server. What is already installed is kept. You can come back for more languages by running Setup again.
 ru.LangsHint=Для отмеченных языков установщик поставит то, чего не хватает: компилятор или среду (через winget, менеджер пакетов Windows; некоторые попросят права администратора), отладчик и языковой сервер. Уже установленное не трогается. Добавить языки можно позже, запустив установщик снова.
 en.InstallingTools=Getting the languages ready (a console window shows the progress)…
@@ -105,7 +107,7 @@ en.LangLua=Lua: lua-debug, lua-language-server
 ru.LangLua=Lua: отладчик lua-debug, lua-language-server
 
 [Types]
-Name: "custom"; Description: "Custom"; Flags: iscustom
+Name: "custom"; Description: "{cm:TypeCustom}"; Flags: iscustom
 
 [Components]
 Name: "langs"; Description: "{cm:LangsGroup}"; Flags: dontinheritcheck

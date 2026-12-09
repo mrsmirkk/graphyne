@@ -98,7 +98,7 @@ const NO_WAIT: &str = "--no-wait";
 
 /// Run `graphyne --install-tools <ids> [--no-wait]`; the process's exit code.
 pub fn run(args: &[String]) -> i32 {
-    let own_window = graphyne_core::console::attach();
+    let own_window = graphyne_core::console::attach("Graphyne: getting languages ready");
     let wait = !args.iter().any(|a| a == NO_WAIT);
     let args: Vec<String> = args.iter().filter(|a| *a != NO_WAIT).cloned().collect();
     let code = install(&args);

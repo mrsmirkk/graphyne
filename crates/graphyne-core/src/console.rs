@@ -4,9 +4,10 @@
 //! installer, or from Explorer).
 
 /// Make `println!` reach a console. Returns `true` when Graphyne opened a console window of its
-/// own (nobody else will see the output after it closes, so the caller may want to wait for a
-/// key before exiting). Elsewhere (and in debug builds, which are console programs): `false`.
-pub fn attach() -> bool {
+/// own, titled `title` (nobody else will see the output after it closes, so the caller may want
+/// to wait for a key before exiting). Elsewhere (and in debug builds, which are console
+/// programs): `false`.
+pub fn attach(title: &str) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole, GetConsoleWindow, GetStdHandle, STD_OUTPUT_HANDLE};
@@ -20,11 +21,18 @@ pub fn attach() -> bool {
             if AttachConsole(ATTACH_PARENT_PROCESS) != 0 {
                 return false;
             }
-            AllocConsole() != 0
+            if AllocConsole() == 0 {
+                return false;
+            }
+            // Its own title, not graphyne.exe's path.
+            let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+            windows_sys::Win32::System::Console::SetConsoleTitleW(wide.as_ptr());
+            true
         }
     }
     #[cfg(not(windows))]
     {
+        let _ = title;
         false
     }
 }
