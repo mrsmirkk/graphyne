@@ -204,7 +204,16 @@ jobs:
 
       - uses: dart-lang/setup-dart@v1
 
+      # Scala CLI comes from Maven Central through coursier, which now and then answers 429 (too
+      # many requests) and keeps coursier retrying for half an hour: a time limit and a second try.
       - uses: VirtusLab/scala-cli-setup@v1
+        id: scala
+        continue-on-error: true
+        timeout-minutes: 6
+
+      - uses: VirtusLab/scala-cli-setup@v1
+        if: steps.scala.outcome == 'failure'
+        timeout-minutes: 10
 
       - uses: dtolnay/rust-toolchain@stable
 
