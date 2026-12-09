@@ -12,6 +12,19 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.For
 $A = [System.Windows.Automation.AutomationElement]
 $root = $A::RootElement
 $failed = 0
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class Mouse {
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    public static void Click(int x, int y) {
+        SetCursorPos(x, y);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    }
+}
+'@
 $names = @{
     ru = @{ Me = "только для меня"; Accept = "^Я принимаю"; Next = "^Далее"; Install = "^Установить$"; Finish = "^Завершить$" }
     en = @{ Me = "me only"; Accept = "^I accept"; Next = "^Next"; Install = "^Install$"; Finish = "^Finish$" }
@@ -37,8 +50,11 @@ function Wait-Window([string]$pattern, [int]$seconds = 60) {
 function Wait-Control($win, [string]$pattern, [int]$seconds = 20) {
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
+        # Buttons, radio buttons and check boxes before the labels with the same words.
         $c = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
-            Where-Object { ($_.Current.Name -replace "&", "") -match $pattern -and $_.Current.IsEnabled } | Select-Object -First 1
+            Where-Object { ($_.Current.Name -replace "&", "") -match $pattern -and $_.Current.IsEnabled } |
+            Sort-Object { if ($_.Current.ControlType.ProgrammaticName -match "Button|RadioButton|CheckBox|ListItem") { 0 } else { 1 } } |
+            Select-Object -First 1
         if ($c) { return $c }
         Start-Sleep -Milliseconds 400
     }
@@ -51,8 +67,12 @@ function Press($win, [string]$pattern, [string]$what) {
     if ($c.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke() }
     elseif ($c.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select() }
     elseif ($c.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle() }
-    else { Fail "'$what' can't be pressed"; return $false }
-    Note "pressed: $what ($($c.Current.Name))"
+    else {
+        # No pattern to press it by (a task dialog's command link): a click in its middle.
+        $r = $c.Current.BoundingRectangle
+        [Mouse]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+    }
+    Note "pressed: $what ($($c.Current.ControlType.ProgrammaticName) '$($c.Current.Name)')"
     Start-Sleep -Milliseconds 1200
     return $true
 }

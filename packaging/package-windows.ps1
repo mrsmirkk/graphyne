@@ -120,9 +120,12 @@ Write-Output ("  sha256 {0}" -f $hash)
 $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") |
     Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 if ($iscc) {
-    # Windows' file version has four numbers: 0.1.0-alpha.22 -> 0.1.0.22.
-    $m = [regex]::Match($version, '^(\d+)\.(\d+)\.(\d+)(?:-[^.]*\.(\d+))?')
-    $numeric = "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value).$(if ($m.Groups[4].Success) { $m.Groups[4].Value } else { '0' })"
+    # Windows' file version has four numbers, the last one growing from alpha to beta to the
+    # release: 0.1.0-alpha.22 -> 0.1.0.22, 0.1.0-beta.1 -> 0.1.0.1001, 0.1.0-rc.2 -> 0.1.0.2002,
+    # 0.1.0 -> 0.1.0.9000.
+    $m = [regex]::Match($version, '^(\d+)\.(\d+)\.(\d+)(?:-([a-z]+)\.(\d+))?')
+    $last = if (-not $m.Groups[4].Success) { 9000 } else { @{ alpha = 0; beta = 1000; rc = 2000 }[$m.Groups[4].Value] + [int]$m.Groups[5].Value }
+    $numeric = "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value).$last"
     & $iscc /Q "/DAppVersion=$version" "/DNumericVersion=$numeric" "/DSourceDir=$out" "/DOutputDir=$dist" (Join-Path $root "packaging\windows\graphyne.iss")
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
     $setup = Join-Path $dist "$name-setup.exe"

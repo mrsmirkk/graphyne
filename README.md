@@ -41,6 +41,8 @@ single portable `.exe`.
 - [Extensions](#extensions)
 - [Building from source](#building-from-source)
 - [Project layout](#project-layout)
+- [Code signing](#code-signing)
+- [Privacy](#privacy)
 - [License](#license)
 
 ## Highlights
@@ -503,7 +505,8 @@ Graphyne keeps its own data in `%APPDATA%\Graphyne` (settings, recent projects, 
 tools it downloads) and `~/.config/graphyne` (extensions' settings, your `init.lua`); in a project
 it only adds `.graphyne/` (breakpoints) and, for Python, `.venv`.
 
-**"Windows protected your PC" / "Unknown publisher":** Graphyne isn't code-signed yet, so
+**"Windows protected your PC" / "Unknown publisher":** Graphyne isn't code-signed yet (that is
+[being set up](#code-signing)), so
 SmartScreen warns the first time you run a downloaded installer or `graphyne.exe`. Click **More
 info → Run anyway**. For the zip you can unblock it before unpacking instead: right-click →
 **Properties** → tick **Unblock** (or `Unblock-File Graphyne-<version>-windows-x64.zip` in
@@ -711,6 +714,39 @@ Actions builds both.
 | [`extensions`](extensions) | Example extensions (Nord theme, Zig language). |
 | [`assets`](assets) | App icon, UI / file icons and the built-in fonts. |
 | [`packaging`](packaging) | Release scripts (Windows zip, Linux tar.gz, macOS app) and the user guide shipped in them. |
+
+## Code signing
+
+Windows releases are going to be signed: free code signing provided by
+[SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+Until then, releases are unsigned (see [Install](#install) for what Windows says).
+
+Only what this repository's GitHub Actions build from its public source is signed: the release
+packages are built by the workflows in [`.github/workflows`](.github/workflows), never on a
+developer's machine. Roles:
+
+- Committers and reviewers: [mr.smirk](https://github.com/mrsmirkk)
+- Approvers (each signing request): [mr.smirk](https://github.com/mrsmirkk)
+
+## Privacy
+
+Graphyne collects no data about you or your use of it: there is no telemetry, no account and no
+analytics. It only goes online for these, and sends nothing but the request itself:
+
+- **Update check:** at start and twice a day it reads the list of releases from GitHub
+  (`api.github.com`); Settings → Startup turns it off. **Update** downloads the release from
+  GitHub.
+- **Tools you use:** the first time a language needs its debugger, language server or `uv`,
+  Graphyne downloads it from its publisher (GitHub, Open VSX, Eclipse, JetBrains, PyPI and the
+  like) or runs the language's own package manager. The installer's language page does the same,
+  through winget, for the languages you tick.
+- **Extensions:** the Plugins page reads the extension catalog from GitHub when you open it, and
+  downloads an extension when you install one.
+- **Your own work:** Git remotes, databases, schemas for TOML and JSON files
+  (`json.schemastore.org`) and whatever your programs, terminals and extensions do.
+
+Settings, sessions, passwords (in the system's credential store) and everything else stay on your
+computer.
 
 ## License
 
