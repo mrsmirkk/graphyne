@@ -73,6 +73,8 @@ public static class Win {
     public delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    public static uint ForegroundPid() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
@@ -301,7 +303,9 @@ public static class Pixels {
                 while ($new -and (Get-Date) -lt $deadline -and -not [Win]::Windows([uint32]$new.Id).Count) { Start-Sleep -Milliseconds 500 }
                 Start-Sleep -Seconds 4
                 $t = if ($new) { Title $new } else { "" }
-                Report "Restarted into the new copy" ($p.HasExited -and $new -and $t -match "demo") "old copy $(if ($p.HasExited) { "exited (code $($p.ExitCode))" } else { 'still running' }); new: $(if ($new) { $new.Id } else { 'none' }), window: $t"
+                # Nothing here brings it forward: the new copy has to come to the front itself.
+                $front = $new -and [Win]::ForegroundPid() -eq [uint32]$new.Id
+                Report "Restarted into the new copy, in front" ($p.HasExited -and $new -and $t -match "demo" -and $front) "old copy $(if ($p.HasExited) { "exited (code $($p.ExitCode))" } else { 'still running' }); new: $(if ($new) { $new.Id } else { 'none' }), window: $t, $(if ($front) { 'in front' } else { "behind (front: pid $([Win]::ForegroundPid()))" })"
                 Shot "11-update-restarted"
                 # The replaced graphyne.exe (running then) goes at the next start.
                 Start-Sleep -Seconds 3

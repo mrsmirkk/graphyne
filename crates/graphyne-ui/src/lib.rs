@@ -47,7 +47,7 @@ use gpui::{App, AppContext, Application, Bounds, PathPromptOptions, TitlebarOpti
 use graphyne_core::session::{self, ProjectState, Session};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Project and Welcome windows; the app quits when the last one closes.
 static APP_WINDOWS: AtomicUsize = AtomicUsize::new(0);
@@ -95,6 +95,7 @@ pub fn run() {
     // reopens the session's projects even when Settings says to start with Welcome.
     let first_arg = std::env::args().nth(1);
     let force_reopen = first_arg.as_deref() == Some(RESTART_ARG);
+    RESTARTED.store(force_reopen, Ordering::Relaxed);
     // Anything else that isn't a folder (`--version`, a mistyped path) starts Graphyne as if
     // there were no argument — never a project window for it in the session and recent list.
     let root_arg = first_arg.filter(|_| !force_reopen).map(PathBuf::from).filter(|p| {
@@ -260,6 +261,8 @@ fn remember_everything(cx: &mut App) {
 }
 
 const RESTART_ARG: &str = "--reopen-session";
+/// Started by Restart now after an update.
+static RESTARTED: AtomicBool = AtomicBool::new(false);
 
 /// After an update: save every file, remember the projects, start the new graphyne.exe with
 /// them and quit this one.
@@ -377,6 +380,13 @@ pub(crate) fn open_workspace(root: PathBuf, mark: impl Fn(&str) + Copy + 'static
     // `open_window` returns after the first frame has been drawn.
     mark("first frame drawn");
     cx.activate(true);
+    // After an update's Restart now the old copy has quit by the time this window shows, and
+    // Windows keeps a window that no foreground app opened behind the others: bring it forward.
+    if RESTARTED.load(Ordering::Relaxed) {
+        if let Ok(window) = &window {
+            window.update(cx, |_, window, _| window.activate_window()).ok();
+        }
+    }
     welcome::close_welcome(cx);
     if let Ok(mut open) = OPEN_PROJECTS.lock() {
         if !open.iter().any(|p| session_same(p, &root_for_recent)) {
