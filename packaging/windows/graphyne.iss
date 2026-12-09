@@ -51,6 +51,8 @@ LicenseFile=..\..\LICENSE
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+; Room for the language page: its explanation and all 13 languages without scrolling.
+WizardSizePercent=120,130
 ChangesEnvironment=yes
 ChangesAssociations=yes
 CloseApplications=yes
@@ -224,10 +226,16 @@ begin
   Result := True;
 end;
 
-procedure CurPageChanged(CurPageID: Integer);
+{ The language page: the explanation, all of it, above the list. }
+procedure InitializeWizard;
+var
+  Grown: Integer;
 begin
-  if CurPageID = wpSelectComponents then
-    WizardForm.SelectComponentsLabel.Caption := CustomMessage('LangsHint');
+  WizardForm.SelectComponentsLabel.Caption := CustomMessage('LangsHint');
+  Grown := WizardForm.AdjustLabelHeight(WizardForm.SelectComponentsLabel);
+  WizardForm.TypesCombo.Top := WizardForm.TypesCombo.Top + Grown;
+  WizardForm.ComponentsList.Top := WizardForm.ComponentsList.Top + Grown;
+  WizardForm.ComponentsList.Height := WizardForm.ComponentsList.Height - Grown;
 end;
 
 { PATH: the user's for a per-user install, the machine's for everyone. }

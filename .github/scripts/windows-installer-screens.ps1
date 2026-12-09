@@ -113,13 +113,26 @@ Press $wiz $names.Next "Next" | Out-Null
 Shot-Window $wiz "03-folder"
 Press $wiz $names.Next "Next" | Out-Null
 Shot-Window $wiz "04-languages"
-# Tick Python and JavaScript / TypeScript (the 2nd and 3rd lines, after the group's own line).
-$list = $wiz.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
-    Where-Object { $_.Current.ClassName -match "CheckListBox" } | Select-Object -First 1
+# Tick Python and JavaScript / TypeScript with the mouse (the list takes no focus from UI
+# Automation): by their items when the list shows them, else by their rows, the 2nd and 3rd
+# after the group's own line.
+$all = $wiz.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$list = $all | Where-Object { $_.Current.ClassName -match "CheckListBox" } | Select-Object -First 1
 if ($list) {
-    $list.SetFocus()
-    [System.Windows.Forms.SendKeys]::SendWait("{HOME}{DOWN} {DOWN} ")
-    Start-Sleep -Milliseconds 800
+    $lr = $list.Current.BoundingRectangle
+    foreach ($row in @(@{ Name = "^Python"; Index = 1 }, @{ Name = "^JavaScript"; Index = 2 })) {
+        $item = $all | Where-Object { $_.Current.Name -match $row.Name -and $_.Current.BoundingRectangle.Height -gt 0 } | Select-Object -First 1
+        if ($item) {
+            $r = $item.Current.BoundingRectangle
+            $y = [int]($r.Y + $r.Height / 2)
+        } else {
+            # Rows of about 17 px (at 100 %), the group's own line first.
+            $y = [int]($lr.Y + 3 + 17 * ($row.Index + 0.5))
+        }
+        [Mouse]::Click([int]($lr.X + 60), $y)
+        Note "clicked: $($row.Name) at y=$y$(if ($item) { ' (its item)' } else { ' (its row)' })"
+        Start-Sleep -Milliseconds 500
+    }
     Shot-Window $wiz "05-languages-ticked"
 } else { Fail "no language list" }
 Press $wiz $names.Next "Next" | Out-Null
