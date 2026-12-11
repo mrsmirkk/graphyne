@@ -505,9 +505,8 @@ Graphyne keeps its own data in `%APPDATA%\Graphyne` (settings, recent projects, 
 tools it downloads) and `~/.config/graphyne` (extensions' settings, your `init.lua`); in a project
 it only adds `.graphyne/` (breakpoints) and, for Python, `.venv`.
 
-**"Windows protected your PC" / "Unknown publisher":** Graphyne isn't code-signed yet (that is
-[being set up](#code-signing)), so
-SmartScreen warns the first time you run a downloaded installer or `graphyne.exe`. Click **More
+**"Windows protected your PC" / "Unknown publisher":** Graphyne isn't [code-signed](#code-signing)
+yet, so SmartScreen warns the first time you run a downloaded installer or `graphyne.exe`. Click **More
 info → Run anyway**. For the zip you can unblock it before unpacking instead: right-click →
 **Properties** → tick **Unblock** (or `Unblock-File Graphyne-<version>-windows-x64.zip` in
 PowerShell).
@@ -730,16 +729,13 @@ Actions builds both.
 
 ## Code signing
 
-Windows releases are going to be signed: free code signing provided by
-[SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-Until then, releases are unsigned (see [Install](#install) for what Windows says).
+Releases aren't code-signed yet (see [Install](#install) for what Windows says the first time).
+Signing will come once the project qualifies for a free open-source signing programme.
 
-Only what this repository's GitHub Actions build from its public source is signed: the release
-packages are built by the workflows in [`.github/workflows`](.github/workflows), never on a
-developer's machine. Roles:
-
-- Committers and reviewers: [mr.smirk](https://github.com/mrsmirkk)
-- Approvers (each signing request): [mr.smirk](https://github.com/mrsmirkk)
+What you download is what this repository's public source builds: every package is built,
+checked and published by the [Release workflow](.github/workflows/release.yml) on GitHub's
+runners, never on a developer's machine, and the release page lists each file's SHA-256 (GitHub
+shows the same digest next to each file).
 
 ## Privacy
 
