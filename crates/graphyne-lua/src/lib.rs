@@ -202,10 +202,25 @@ impl LuaDirs {
                 seed_plugins(&resources.join("plugins"), &plugins);
                 return plugins;
             }
+            // Same for a program folder the user can't write to: an AppImage (mounted
+            // read-only) or the .deb's /opt/graphyne.
+            if let Some(dir) = exe_dir.as_deref().filter(|d| !writable(d)) {
+                let plugins = config.join("plugins");
+                seed_plugins(&dir.join("plugins"), &plugins);
+                return plugins;
+            }
             exe_dir.map(|d| d.join("plugins")).unwrap_or_else(|| config.join("plugins"))
         });
         Self { config, plugins }
     }
+}
+
+/// Files can be made in `dir` (tried: permissions alone don't tell about read-only mounts).
+fn writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".graphyne-write-test-{}", std::process::id()));
+    let ok = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
 }
 
 /// `Graphyne.app/Contents/Resources` when `exe_dir` is a bundle's `Contents/MacOS`.

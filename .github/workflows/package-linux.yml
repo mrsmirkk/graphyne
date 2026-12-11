@@ -1,5 +1,6 @@
-# Builds the Linux (x64) release package on demand: Actions → "Linux package" → Run workflow.
-# The tar.gz and its .sha256 are kept as the run's artifact, to be attached to a release.
+# Builds the Linux (x64) release packages on demand: Actions → "Linux package" → Run workflow.
+# The tar.gz, the .deb and the AppImage with their .sha256 files are kept as the run's artifact,
+# to be attached to a release.
 # Built on Ubuntu 22.04 so the program runs on distributions with glibc 2.35 or newer.
 name: Linux package
 
@@ -22,19 +23,24 @@ jobs:
       - name: System libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libssl-dev libvulkan1
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libssl-dev libvulkan1 dpkg-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: AppImage tools
+        run: bash .github/scripts/get-appimagetool.sh "$RUNNER_TEMP/appimage" >> "$GITHUB_ENV"
+
       - name: Package
-        run: bash packaging/package-linux.sh
+        run: bash packaging/package-linux.sh --all
 
       - uses: actions/upload-artifact@v7
         with:
           name: graphyne-linux-x64
           path: |
             dist/*.tar.gz
-            dist/*.tar.gz.sha256
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.sha256
           retention-days: 30

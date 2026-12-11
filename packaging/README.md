@@ -54,10 +54,21 @@
 рабочем столе Linux — ещё почти нет. Остальной текст написан для Windows; на Linux отличается
 вот что:
 
-- **Запуск:** распакуйте архив (`tar -xzf Graphyne-…-linux-x64.tar.gz`) и запустите
-  `./graphyne`, можно сразу с папкой: `./graphyne ~/путь/к/проекту`.
-  `./install-desktop-entry.sh` добавит Graphyne в меню приложений (`--remove` — убрать).
-- **Нужно:** драйвер видеокарты с Vulkan (для Intel и AMD — пакет `mesa-vulkan-drivers`),
+- **Установка:** три вида пакета.
+  - **Ubuntu, Debian, Mint — `Graphyne-…-linux-x64.deb`:** откройте его в установщике программ
+    или выполните `sudo apt install ./Graphyne-…-linux-x64.deb`. apt сам поставит нужные
+    библиотеки; Graphyne появится в меню приложений и в PATH (`graphyne ~/путь/к/проекту`).
+    Обновление: **Update** скачивает новый `.deb`, **Restart now** его ставит (система спросит
+    пароль). Удаление: `sudo apt remove graphyne`.
+  - **Любой дистрибутив — `Graphyne-…-linux-x64.AppImage`:** один файл. Разрешите его запуск
+    (`chmod +x` или «Свойства → Разрешить выполнение») и запустите. **Update** заменяет файл
+    новым. Нужен FUSE 3 (пакет `fuse3`, на рабочих столах уже есть).
+  - **Портативная — `Graphyne-…-linux-x64.tar.gz`:** распакуйте (`tar -xzf …`) и запустите
+    `./graphyne`, можно сразу с папкой: `./graphyne ~/путь/к/проекту`.
+    `./install-desktop-entry.sh` добавит Graphyne в меню приложений (`--remove` — убрать).
+- **Расширения** у `.deb` и AppImage лежат в `~/.config/graphyne/plugins`: папка самой программы
+  только для чтения. Встроенные расширения копируются туда при запуске.
+- **Нужно** (для `.deb` apt ставит это сам): драйвер видеокарты с Vulkan (для Intel и AMD — пакет `mesa-vulkan-drivers`),
   glibc 2.35 или новее (Ubuntu 22.04, Debian 12, Fedora 36 и новее) и библиотека
   `libxkbcommon-x11` — в GNOME и KDE она уже есть, на минимальной системе и в WSL поставьте
   `libxkbcommon-x11-0` (Fedora: `libxkbcommon-x11`). Без неё `./graphyne` сразу пишет

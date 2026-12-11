@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Graphyne
+GenericName=Code Editor
+Comment=A lightweight IDE
+Exec=graphyne %F
+Icon=graphyne
+Terminal=false
+Categories=Development;IDE;
+Keywords=editor;code;ide;programming;
+StartupWMClass=graphyne
+StartupNotify=true

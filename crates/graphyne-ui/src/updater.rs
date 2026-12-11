@@ -290,7 +290,12 @@ pub fn render_card(cx: &App) -> Option<gpui::AnyElement> {
             Icon::Check,
             c::GREEN,
             format!("Graphyne {} is downloaded", r.version).into(),
-            "Restart now installs it (an all-users install asks for administrator rights). Your projects open again as they are now; unsaved files are saved first.".into(),
+            if cfg!(windows) {
+                "Restart now installs it (an all-users install asks for administrator rights). Your projects open again as they are now; unsaved files are saved first."
+            } else {
+                "Restart now installs the package (the system asks for your password). Your projects open again as they are now; unsaved files are saved first."
+            }
+            .into(),
             vec![
                 button("update-restart", "Restart now", true).on_click(|_, _, cx| crate::restart_app(cx)).into_any_element(),
                 hide("Later").into_any_element(),

@@ -3,7 +3,9 @@
 //! loaded DLL) be renamed but not overwritten, so every file the package replaces is renamed
 //! to `<name>.old-update` first; the next start removes those. On macOS the whole
 //! `Graphyne.app` is swapped for the new one (the old bundle becomes `Graphyne.app.old-update`
-//! next to it). Blocking — call from background threads.
+//! next to it). An AppImage is replaced by the new one; a copy the Windows installer or the
+//! Linux `.deb` put in place is updated by running the new version's installer or package.
+//! Blocking — call from background threads.
 
 use crate::download;
 use std::path::{Path, PathBuf};
@@ -34,11 +36,14 @@ pub fn current_version() -> String {
 }
 
 /// The package of this computer's build: `Graphyne-<version>-<suffix>`. A copy the Windows
-/// installer put in place updates through the installer.
+/// installer or the `.deb` put in place updates through the new installer or package; an
+/// AppImage through the new AppImage.
 fn package_suffix() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") if app_dir().is_some_and(|d| installed_by_setup(&d)) => Some(SETUP_SUFFIX),
         ("windows", "x86_64") => Some("-windows-x64.zip"),
+        ("linux", "x86_64") if appimage().is_some() => Some(APPIMAGE_SUFFIX),
+        ("linux", "x86_64") if app_dir().is_some_and(|d| installed_by_deb(&d)) => Some(DEB_SUFFIX),
         ("linux", "x86_64") => Some("-linux-x64.tar.gz"),
         ("macos", "aarch64") => Some("-macos-arm64.zip"),
         ("macos", "x86_64") => Some("-macos-x64.zip"),
@@ -68,16 +73,52 @@ pub fn installed_by_setup(app_dir: &Path) -> bool {
     cfg!(windows) && app_dir.join("unins000.exe").is_file()
 }
 
-/// `release` is the installer: it is run rather than unpacked over the folder.
-pub fn is_setup(release: &Release) -> bool {
-    release.zip_name.ends_with(SETUP_SUFFIX)
+const DEB_SUFFIX: &str = "-linux-x64.deb";
+const APPIMAGE_SUFFIX: &str = "-linux-x64.AppImage";
+/// Where the `.deb` installs Graphyne.
+pub const DEB_DIR: &str = "/opt/graphyne";
+
+/// The `.deb` put this copy in `app_dir` (`/opt/graphyne`, owned by the package manager).
+pub fn installed_by_deb(app_dir: &Path) -> bool {
+    cfg!(target_os = "linux") && app_dir == Path::new(DEB_DIR) && Path::new("/var/lib/dpkg/info/graphyne.list").is_file()
 }
 
-/// Run the downloaded installer `setup` silently over this installed copy: it waits for this
-/// process to quit, keeps the folder, the choices and the per-user or all-users mode of the
-/// first install (asking for administrator rights for an all-users one), and starts Graphyne
-/// again with the session's projects.
+/// The AppImage this copy runs from (its runtime says so in `APPIMAGE`).
+pub fn appimage() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    std::env::var_os("APPIMAGE").filter(|p| !p.is_empty()).map(PathBuf::from).filter(|p| p.is_file())
+}
+
+/// `release` is an installer or a package for the system's package manager: it is run (by
+/// Restart now) rather than put over the folder.
+pub fn is_setup(release: &Release) -> bool {
+    release.zip_name.ends_with(SETUP_SUFFIX) || release.zip_name.ends_with(DEB_SUFFIX)
+}
+
+/// The package is one file used as it is (an installer, a `.deb`, an AppImage), not an archive
+/// to unpack.
+fn is_single_file(release: &Release) -> bool {
+    is_setup(release) || release.zip_name.ends_with(APPIMAGE_SUFFIX)
+}
+
+/// What starts Graphyne again after an update: the AppImage itself (its program runs from a
+/// mount that goes with this process), else graphyne next to this one.
+pub fn restart_exe() -> Option<PathBuf> {
+    appimage().or_else(|| app_dir().map(|d| d.join(exe_name())))
+}
+
+/// Run the downloaded installer or package `setup` over this installed copy, once this process
+/// has quit, and start Graphyne again with the session's projects.
+/// - Windows: the installer runs silently and keeps the folder, the choices and the per-user or
+///   all-users mode of the first install (asking for administrator rights for an all-users one).
+/// - Linux: the system asks for the user's password (pkexec; `GRAPHYNE_UPDATE_ELEVATE` gives
+///   another command, for tests) and apt installs the package with what it needs.
 pub fn start_setup(setup: &Path) -> Result<(), String> {
+    if setup.to_string_lossy().ends_with(DEB_SUFFIX) {
+        return start_deb(setup);
+    }
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(setup);
     cmd.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1", "/RELAUNCH=1"])
@@ -92,6 +133,36 @@ pub fn start_setup(setup: &Path) -> Result<(), String> {
         cmd.creation_flags(0x0000_0008 | 0x0000_0200);
     }
     cmd.spawn().map(drop).map_err(|e| format!("{}: {e}", setup.display()))
+}
+
+/// The `.deb` update: a shell that outlives Graphyne waits for it to quit, installs the package
+/// as root and starts Graphyne again (the old version, if the install was refused or failed).
+/// apt's output goes to `update.log` in the state folder.
+fn start_deb(deb: &Path) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    const SCRIPT: &str = r#"pid=$1 deb=$2 elevate=$3
+while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+log="${deb%/*}/../update.log"
+if ! $elevate env DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "$deb" >"$log" 2>&1; then
+    echo failed >>"$log"
+fi
+exec /usr/bin/graphyne --reopen-session"#;
+    let elevate = std::env::var("GRAPHYNE_UPDATE_ELEVATE").ok().filter(|e| !e.trim().is_empty()).unwrap_or_else(|| "pkexec".into());
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", SCRIPT, "graphyne-update"])
+        .arg(std::process::id().to_string())
+        .arg(deb)
+        .arg(elevate)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Its own process group: closing the terminal Graphyne was started from doesn't stop it.
+        cmd.process_group(0);
+    }
+    cmd.spawn().map(drop).map_err(|e| format!("sh: {e}"))
 }
 
 pub fn exe_name() -> &'static str {
@@ -184,7 +255,7 @@ pub fn download(release: &Release, dir: &Path) -> Result<PathBuf, String> {
         (None, None) => return Err("the release has no SHA-256 to check the package against".into()),
     };
     let _ = std::fs::remove_dir_all(dir);
-    if is_setup(release) {
+    if is_single_file(release) {
         let setup = dir.join(&release.zip_name);
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         return download::fetch_file(&release.zip_url, &sha256, &setup).map(|_| setup).map_err(|e| {
@@ -233,9 +304,13 @@ fn bundle_in(staging: &Path) -> Option<PathBuf> {
         .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")) && p.join("Contents").join("MacOS").join("graphyne").is_file())
 }
 
-/// Put the downloaded package in place of the copy in `app_dir`: the whole bundle on macOS,
-/// the package's files over the folder elsewhere.
+/// Put the downloaded package in place of the copy in `app_dir`: the whole bundle on macOS, the
+/// AppImage for the AppImage this copy runs from, the package's files over the folder elsewhere.
 pub fn put_in_place(staged: &Path, app_dir: &Path) -> Result<(), String> {
+    if staged.is_file() && staged.to_string_lossy().ends_with(APPIMAGE_SUFFIX) {
+        let target = appimage().ok_or("this copy doesn't run from an AppImage")?;
+        return replace_file(staged, &target);
+    }
     match bundle_of(app_dir) {
         Some(bundle) if cfg!(target_os = "macos") => install_bundle(staged, &bundle),
         _ => install(staged, app_dir).map(drop),
@@ -262,6 +337,25 @@ pub fn install_bundle(new_app: &Path, bundle: &Path) -> Result<(), String> {
         return Err(format!("{}: {e}", bundle.display()));
     }
     Ok(())
+}
+
+/// Put `new` in place of the file `target` (an AppImage, running or not: the running program
+/// keeps the old file's contents until it quits), executable, under the same name. Copied next
+/// to it first, so `target` is never half-written.
+fn replace_file(new: &Path, target: &Path) -> Result<(), String> {
+    let name = target.file_name().ok_or("no file name")?.to_string_lossy().into_owned();
+    let temp = target.with_file_name(format!(".{name}.new-update"));
+    let fail = |e: std::io::Error| format!("Graphyne can't replace {}: {e}", target.display());
+    std::fs::copy(new, &temp).map_err(fail)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755)).map_err(fail)?;
+    }
+    std::fs::rename(&temp, target).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        fail(e)
+    })
 }
 
 /// Copies a folder with its permissions and symbolic links.
@@ -468,6 +562,45 @@ mod tests {
         assert!(!installed_by_setup(&dir));
         std::fs::write(dir.join("unins000.exe"), "x").unwrap();
         assert_eq!(installed_by_setup(&dir), cfg!(windows));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linux_packages_update_through_their_own_kind() {
+        let list = LIST.replace(
+            r#"{"name":"Graphyne-0.1.0-alpha.19-windows-x64.zip.sha256","browser_download_url":"s19","size":107}"#,
+            r#"{"name":"Graphyne-0.1.0-alpha.19-windows-x64.zip.sha256","browser_download_url":"s19","size":107},
+               {"name":"Graphyne-0.1.0-alpha.19-linux-x64.deb","browser_download_url":"d19","size":17000000,"digest":"sha256:2222222222222222222222222222222222222222222222222222222222222222"},
+               {"name":"Graphyne-0.1.0-alpha.19-linux-x64.AppImage","browser_download_url":"a19","size":18000000,"digest":"sha256:3333333333333333333333333333333333333333333333333333333333333333"}"#,
+        );
+        let deb = newest_for(&list, "0.1.0-alpha.17", DEB_SUFFIX).unwrap().unwrap();
+        assert_eq!((deb.zip_url.as_str(), is_setup(&deb), is_single_file(&deb)), ("d19", true, true));
+        let appimage = newest_for(&list, "0.1.0-alpha.17", APPIMAGE_SUFFIX).unwrap().unwrap();
+        // Put in place by the running copy, not run as an installer; downloaded as it is.
+        assert_eq!((appimage.zip_url.as_str(), is_setup(&appimage), is_single_file(&appimage)), ("a19", false, true));
+        // Not /opt/graphyne, or no dpkg record of it: not the .deb's copy.
+        assert!(!installed_by_deb(&std::env::temp_dir()));
+    }
+
+    #[test]
+    fn an_appimage_is_replaced_under_its_own_name() {
+        let dir = std::env::temp_dir().join(format!("graphyne-appimage-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("update")).unwrap();
+        let target = dir.join("Graphyne.AppImage");
+        std::fs::write(&target, "old").unwrap();
+        let new = dir.join("update").join("Graphyne-9.9.9-linux-x64.AppImage");
+        std::fs::write(&new, "new").unwrap();
+        replace_file(&new, &target).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
+        }
+        // Nothing left next to it.
+        let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

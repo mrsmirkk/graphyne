@@ -535,6 +535,22 @@ passwords in the Keychain. Updates work as on Windows: **Update** swaps the whol
 `Graphyne.app` for the new one (Graphyne must be able to write where the app is, e.g.
 Applications). macOS 11 or newer.
 
+**Linux (preview, x64, glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36 and later):**
+- **Ubuntu, Debian, Mint:** `Graphyne-<version>-linux-x64.deb` — open it with the software
+  installer or run `sudo apt install ./Graphyne-<version>-linux-x64.deb`. apt brings the libraries
+  it needs; Graphyne goes to `/opt/graphyne`, the application menu and PATH (`graphyne <folder>`).
+  **Update** downloads the next `.deb` and **Restart now** installs it (the system asks for your
+  password); `sudo apt remove graphyne` removes it.
+- **Any distribution:** `Graphyne-<version>-linux-x64.AppImage` — one file: make it executable
+  (`chmod +x`, or Properties → Allow executing) and run it. **Update** replaces the file with the
+  new one. Needs FUSE 3, which desktops have (`fuse3`).
+- **Portable:** `Graphyne-<version>-linux-x64.tar.gz` — unpack anywhere and run `./graphyne`;
+  `install-desktop-entry.sh` adds it to the menu. Needs the libraries listed under
+  [Building from source](#building-from-source).
+
+With the `.deb` and the AppImage, extensions you install go to `~/.config/graphyne/plugins` (the
+program's own folder is read-only); the ones Graphyne comes with are copied there.
+
 **Requirements:** Windows 10 or 11 (x64) with a DirectX 11 GPU. JetBrains Mono and Inter are built
 in, so nothing needs to be installed for them. For language features, run and debug,
 install the toolchains you use (Python, Rust, Node.js, …) and their language servers — Graphyne
@@ -683,9 +699,10 @@ does for Intel and AMD; also software rendering, slowly), and the package needs 
 in WSL), and `curl` for updates and the tools Graphyne downloads (not always on Ubuntu Desktop).
 On Linux it keeps its data in `~/.local/share/graphyne` and extensions' settings in `~/.config/graphyne`; passwords go to the
 desktop's Secret Service (GNOME Keyring, KWallet). `packaging/package-linux.sh` writes
-`dist/Graphyne-<version>-linux-x64.tar.gz`; `install-desktop-entry.sh` inside it adds Graphyne to
-the application menu. The *Linux package* workflow in Actions builds the same package on Ubuntu
-22.04 (glibc 2.35 or newer). It also runs under WSLg on Windows 11 (checked on Ubuntu 24.04 with
+`dist/Graphyne-<version>-linux-x64.tar.gz`, and with `dpkg-dev` and
+[appimagetool](https://github.com/AppImage/appimagetool) also the `.deb` and the `.AppImage`;
+`install-desktop-entry.sh` inside the tar.gz adds Graphyne to the application menu. The *Linux
+package* workflow in Actions builds all three on Ubuntu 22.04 (glibc 2.35 or newer). It also runs under WSLg on Windows 11 (checked on Ubuntu 24.04 with
 `mesa-vulkan-drivers`, `libxkbcommon-x11-0`, `gnome-keyring` and `xdg-desktop-portal-gtk`).
 
 **Prerequisites (macOS, preview):** Rust 1.88 or newer and Xcode (GPUI compiles its Metal
@@ -725,7 +742,7 @@ Actions builds both.
 | [`third_party/xattr`](third_party/xattr) | xattr 0.2.3 (needed by GPUI on Linux), fixed to build with today's libc ([what changed](third_party/xattr/GRAPHYNE-CHANGES.md)). |
 | [`extensions`](extensions) | Example extensions (Nord theme, Zig language). |
 | [`assets`](assets) | App icon, UI / file icons and the built-in fonts. |
-| [`packaging`](packaging) | Release scripts (Windows zip, Linux tar.gz, macOS app) and the user guide shipped in them. |
+| [`packaging`](packaging) | Release scripts (Windows installer and zip, Linux tar.gz, .deb and AppImage, macOS app) and the user guide shipped in them. |
 
 ## Code signing
 

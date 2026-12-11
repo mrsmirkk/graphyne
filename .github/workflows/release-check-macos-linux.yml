@@ -69,6 +69,57 @@ jobs:
           path: release-check/
           retention-days: 14
 
+  # The .deb (installed with apt, updated through the card, removed) and the AppImage (run as
+  # it is, updated through the card): .github/scripts/linux-packages-smoke.sh.
+  linux-packages:
+    name: Linux ${{ matrix.kind }} on a clean Ubuntu 24.04
+    needs: linux-package
+    if: ${{ !cancelled() && (needs.linux-package.result == 'success' || needs.linux-package.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [deb, appimage]
+    steps:
+      - uses: actions/checkout@v7
+
+      # The test's tools, as for the tar.gz; not the program's libraries: apt brings those for
+      # the .deb. FUSE 3 mounts an AppImage (desktops have it). appimagetool builds the newer
+      # AppImage the update installs.
+      - name: Test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth openbox imagemagick xdotool x11-utils desktop-file-utils
+          if [[ "${{ matrix.kind }}" == appimage ]]; then
+            sudo apt-get install -y --no-install-recommends fuse3 mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0
+            bash .github/scripts/get-appimagetool.sh "$RUNNER_TEMP/appimage" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/download-artifact@v8
+        if: inputs.tag == ''
+        with:
+          name: graphyne-linux-x64
+          path: package
+
+      - name: Release packages
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p '*-linux-x64.deb*' -p '*-linux-x64.AppImage*' -D package
+
+      - name: Check the package
+        run: |
+          ext=$([[ "${{ matrix.kind }}" == deb ]] && echo deb || echo AppImage)
+          xvfb-run -a -s "-screen 0 1600x1000x24" bash .github/scripts/linux-packages-smoke.sh ${{ matrix.kind }} package/*-linux-x64.$ext release-check
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-check-linux-${{ matrix.kind }}
+          path: release-check/
+          retention-days: 14
+
   macos:
     name: macOS ${{ matrix.arch }} on a clean Mac
     needs: macos-package

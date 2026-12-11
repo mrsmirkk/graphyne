@@ -305,8 +305,9 @@ pub(crate) fn restart_app(cx: &mut App) {
 
 fn start_new_copy() -> Result<(), String> {
     use std::process::{Command, Stdio};
-    let dir = graphyne_core::update::app_dir().ok_or("no folder")?;
-    let mut cmd = Command::new(dir.join(graphyne_core::update::exe_name()));
+    let exe = graphyne_core::update::restart_exe().ok_or("no folder")?;
+    let dir = exe.parent().ok_or("no folder")?.to_path_buf();
+    let mut cmd = Command::new(&exe);
     cmd.arg(RESTART_ARG).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     {

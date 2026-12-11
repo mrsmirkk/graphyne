@@ -89,7 +89,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           cd dist
-          for suffix in windows-x64-setup.exe windows-x64.zip macos-arm64.zip macos-x64.zip linux-x64.tar.gz; do
+          for suffix in windows-x64-setup.exe windows-x64.zip macos-arm64.zip macos-x64.zip linux-x64.tar.gz linux-x64.deb linux-x64.AppImage; do
               file="Graphyne-$VERSION-$suffix"
               [[ -f $file && -f $file.sha256 ]] || { echo "::error::$file (or its .sha256) wasn't built"; ls -l; exit 1; }
               want=$(tr -d '\r' < "$file.sha256" | cut -d' ' -f1)
