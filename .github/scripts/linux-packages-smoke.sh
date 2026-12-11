@@ -136,7 +136,13 @@ if alive $pid "Update offered" update; then
                 now="$(dpkg-query -W -f '${Version}' graphyne 2>/dev/null)"
                 report "Installed version now 9.9.9" "$([[ "$now" == 9.9.9 && -f /opt/graphyne/UPDATE-MARKER ]] && echo 1 || echo 0)" "dpkg: graphyne $now; UPDATE-MARKER $([[ -f /opt/graphyne/UPDATE-MARKER ]] && echo present || echo missing)"
             else
-                running="$(dirname "$(readlink "/proc/$pid/exe" 2>/dev/null)")"
+                # The AppImage's runtime (the file itself) stays to serve the mount; the program
+                # runs from the mount, as usr/bin/graphyne.
+                running=""
+                for p in $(pgrep -f -- "--reopen-session"); do
+                    e="$(readlink "/proc/$p/exe" 2>/dev/null)"
+                    [[ "$e" == */usr/bin/graphyne ]] && running="$(dirname "$e")"
+                done
                 report "Running the new AppImage" "$([[ -f "$running/UPDATE-MARKER" ]] && echo 1 || echo 0)" "${running:-no process}: UPDATE-MARKER $([[ -f "$running/UPDATE-MARKER" ]] && echo present || echo missing)"
             fi
             for _ in $(seq 30); do [[ -e "$data/update" ]] || break; sleep 1; done
