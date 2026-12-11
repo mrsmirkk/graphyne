@@ -15,10 +15,16 @@ on:
         description: Release tag (empty to build the package from this branch)
         required: false
         default: ""
+  # The release workflow: the packages it built are this run's artifacts already.
+  workflow_call:
+    inputs:
+      prebuilt:
+        type: boolean
+        default: false
 
 jobs:
   package:
-    if: inputs.tag == ''
+    if: inputs.tag == '' && !inputs.prebuilt
     uses: ./.github/workflows/package-windows.yml
 
   check:
@@ -104,7 +110,7 @@ jobs:
   setup-screens:
     name: Windows installer's wizard (screenshots)
     needs: package
-    if: ${{ !cancelled() && inputs.tag == '' && needs.package.result == 'success' }}
+    if: ${{ !cancelled() && inputs.tag == '' && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:

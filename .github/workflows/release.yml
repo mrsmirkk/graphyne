@@ -1,0 +1,155 @@
+# A release, from one button: Actions → "Release" → Run workflow (on main).
+#
+# Before running it: the version in Cargo.toml is the new one, and
+# packaging/release-notes/v<version>.md holds its notes (what users read on the release page; the
+# SHA-256 list is added here). Then this workflow
+#   1. builds every package (Windows zip and installer, macOS arm64 and x64, Linux x64),
+#   2. puts them, checked against their .sha256 files, in a draft release v<version> for this
+#      commit,
+#   3. checks those same packages on clean Windows, macOS and Linux runners (the release checks:
+#      first start, main paths, updating through the card, the installer),
+#   4. publishes the release only when every check passed: the tag is made then, and Graphyne
+#      offers the version to its users. A version with a "-" (0.2.0-beta.1) is a pre-release.
+# With "publish" off, or from another branch, it stops at the draft (to look at; delete it after).
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish once every check has passed (off - stop at the draft)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Version and notes
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version, notes, no release of it yet
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          tag="v$version"
+          [[ -n $version ]] || { echo "::error::no version in Cargo.toml"; exit 1; }
+          notes="packaging/release-notes/$tag.md"
+          [[ -s $notes ]] || { echo "::error::$notes is missing: write the release notes (and raise the version in Cargo.toml) first"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              echo "::error::$tag is released already: raise the version in Cargo.toml"; exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft == false) | .id" | grep -q .; then
+              echo "::error::a published release named $tag exists already"; exit 1
+          fi
+          [[ $version == *-* ]] && prerelease=true || prerelease=false
+          { echo "version=$version"; echo "tag=$tag"; echo "prerelease=$prerelease"; } >> "$GITHUB_OUTPUT"
+          echo "### Graphyne $version ($([[ $prerelease == true ]] && echo pre-release || echo release)) from ${GITHUB_SHA::7}" >> "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    needs: prepare
+    uses: ./.github/workflows/package-windows.yml
+
+  macos:
+    needs: prepare
+    uses: ./.github/workflows/package-macos.yml
+
+  linux:
+    needs: prepare
+    uses: ./.github/workflows/package-linux.yml
+
+  draft:
+    name: Draft release
+    needs: [prepare, windows, macos, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: graphyne-*
+          path: dist
+          merge-multiple: true
+
+      - name: Every package, as its .sha256 says
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          cd dist
+          for suffix in windows-x64-setup.exe windows-x64.zip macos-arm64.zip macos-x64.zip linux-x64.tar.gz; do
+              file="Graphyne-$VERSION-$suffix"
+              [[ -f $file && -f $file.sha256 ]] || { echo "::error::$file (or its .sha256) wasn't built"; ls -l; exit 1; }
+              want=$(tr -d '\r' < "$file.sha256" | cut -d' ' -f1)
+              have=$(sha256sum "$file" | cut -d' ' -f1)
+              [[ $want == "$have" ]] || { echo "::error::$file: SHA-256 $have, its .sha256 says $want"; exit 1; }
+              echo "$have  $file"
+          done | tee ../sha256.txt
+          extra=$(ls | grep -v "^Graphyne-$VERSION-" || true)
+          [[ -z $extra ]] || { echo "::error::unexpected files: $extra"; exit 1; }
+
+      - name: The draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          # A draft left by an earlier run for this version goes (drafts are never seen by users).
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .id"); do
+              echo "Removing the earlier draft $id"
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+          done
+          { cat "packaging/release-notes/$TAG.md"; printf '\n### SHA-256\n```\n'; cat sha256.txt; printf '```\n'; } > notes.md
+          flags=(--draft --target "$GITHUB_SHA" --title "Graphyne $VERSION" --notes-file notes.md)
+          [[ $PRERELEASE == true ]] && flags+=(--prerelease)
+          gh release create "$TAG" "${flags[@]}" dist/*
+          # What GitHub stored is what was built: each package downloaded back and hashed.
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .id")
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" --jq '.[] | select(.name | endswith(".sha256") | not) | "\(.id) \(.name)"' |
+              while read -r asset name; do
+                  echo "$(gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$asset" | sha256sum | cut -d' ' -f1)  $name"
+              done | sort -k2 > stored.txt
+          sort -k2 sha256.txt | diff - stored.txt
+          echo "Draft: $(gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq .html_url)" >> "$GITHUB_STEP_SUMMARY"
+
+  check-windows:
+    needs: draft
+    uses: ./.github/workflows/release-check-windows.yml
+    with:
+      prebuilt: true
+
+  check-macos-linux:
+    needs: draft
+    uses: ./.github/workflows/release-check-macos-linux.yml
+    with:
+      prebuilt: true
+
+  publish:
+    name: Publish
+    needs: [prepare, draft, check-windows, check-macos-linux]
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Publish the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .id")
+          [[ -n $id ]] || { echo "::error::no draft for $TAG"; exit 1; }
+          url=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false --jq .html_url)
+          git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$TAG"
+          echo "Published: $url" >> "$GITHUB_STEP_SUMMARY"

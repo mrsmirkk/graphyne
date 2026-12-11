@@ -696,6 +696,19 @@ shaders with it; on Xcode 26 also `xcodebuild -downloadComponent MetalToolchain`
 `dist/Graphyne-<version>-macos-<arch>.zip`, signed ad hoc only. The *macOS package* workflow in
 Actions builds both.
 
+### Making a release
+
+1. Raise `version` in [`Cargo.toml`](Cargo.toml) (and the first line of
+   [`packaging/README.md`](packaging/README.md)), and write what users should know in
+   `packaging/release-notes/v<version>.md` (see the [earlier ones](packaging/release-notes)).
+   Commit to `main`.
+2. Actions → **Release** → Run workflow. It builds every package (Windows installer and zip,
+   macOS arm64 and x64, Linux x64), puts them in a draft release, checks those same files on clean
+   Windows, macOS and Linux machines (first start, main paths, updating through the card, the
+   installer) and publishes the release only when every check passed. The tag is made then; a
+   version with a `-` (`0.2.0-beta.1`) is a pre-release. With **publish** off it stops at the
+   draft.
+
 ## Project layout
 
 | Path | What it is |

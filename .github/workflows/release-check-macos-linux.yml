@@ -14,14 +14,20 @@ on:
         description: Release tag (empty to build the packages from this branch)
         required: false
         default: ""
+  # The release workflow: the packages it built are this run's artifacts already.
+  workflow_call:
+    inputs:
+      prebuilt:
+        type: boolean
+        default: false
 
 jobs:
   linux-package:
-    if: inputs.tag == ''
+    if: inputs.tag == '' && !inputs.prebuilt
     uses: ./.github/workflows/package-linux.yml
 
   macos-package:
-    if: inputs.tag == ''
+    if: inputs.tag == '' && !inputs.prebuilt
     uses: ./.github/workflows/package-macos.yml
 
   linux:
