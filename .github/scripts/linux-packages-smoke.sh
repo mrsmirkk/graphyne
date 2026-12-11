@@ -89,7 +89,8 @@ if [[ "$kind" == deb ]]; then
     dpkg-deb --root-owner-group --build "$work/deb-9.9.9" "$new" > /dev/null
     export GRAPHYNE_UPDATE_ELEVATE="sudo -n"
 else
-    (cd "$work" && "$pkg" --appimage-extract > /dev/null)
+    # The copy made executable above (a downloaded artifact loses the executable bit).
+    (cd "$work" && "$bin" --appimage-extract > /dev/null)
     echo 9.9.9 > "$work/squashfs-root/usr/bin/UPDATE-MARKER"
     new="$work/$newname.AppImage"
     ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --no-appstream --runtime-file "$APPIMAGE_RUNTIME" "$work/squashfs-root" "$new" > "$out/appimagetool.log" 2>&1
