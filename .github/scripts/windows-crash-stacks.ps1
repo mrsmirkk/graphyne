@@ -31,7 +31,7 @@ foreach ($dump in $files) {
     $text = Join-Path $Out "crash-$i.txt"
     if (-not $cdb) { "cdb (Windows SDK debugging tools) isn't installed: $($dump.Name) not read." | Out-File $text; continue }
     $sym = if ($Symbols -and (Test-Path $Symbols)) { (Resolve-Path $Symbols).Path } else { "" }
-    & $cdb -z $dump.FullName -y "$sym;srv*$env:RUNNER_TEMP\symcache*https://msdl.microsoft.com/download/symbols" -c ".ecxr;kn 80;!analyze -v;q" 2>&1 | Out-File $text -Encoding utf8
+    & $cdb -z $dump.FullName -y "$sym;srv*$env:RUNNER_TEMP\symcache*https://msdl.microsoft.com/download/symbols" -c ".lines -e;.ecxr;kn 40;!analyze -v;q" 2>&1 | Out-File $text -Encoding utf8
     Write-Host "== $($dump.Name) -> $text"
     Get-Content $text | Select-String -Pattern "ExceptionCode|EXCEPTION_CODE_STR|FAILURE_BUCKET_ID|STACK_TEXT|^[0-9a-f]{2} [0-9a-f`]+ [0-9a-f`]+ " | Select-Object -First 45 | ForEach-Object { Write-Host $_.Line }
 }
