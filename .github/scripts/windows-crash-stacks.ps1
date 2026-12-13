@@ -31,8 +31,7 @@ foreach ($dump in $files) {
     $text = Join-Path $Out "crash-$i.txt"
     if (-not $cdb) { "cdb (Windows SDK debugging tools) isn't installed: $($dump.Name) not read." | Out-File $text; continue }
     $sym = if ($Symbols -and (Test-Path $Symbols)) { (Resolve-Path $Symbols).Path } else { "" }
-    # .effmach x86: a 32-bit process's stack in a dump read by the 64-bit cdb.
-    & $cdb -z $dump.FullName -y "$sym;srv*$env:RUNNER_TEMP\symcache*https://msdl.microsoft.com/download/symbols" -c ".symopt+0x40; .effmach x86; .ecxr; kn 60; .effmach amd64; .ecxr; kn 60; !analyze -v; q" 2>&1 | Out-File $text -Encoding utf8
+    & $cdb -z $dump.FullName -y "$sym;srv*$env:RUNNER_TEMP\symcache*https://msdl.microsoft.com/download/symbols" -c ".ecxr;kn 80;!analyze -v;q" 2>&1 | Out-File $text -Encoding utf8
     Write-Host "== $($dump.Name) -> $text"
     Get-Content $text | Select-String -Pattern "ExceptionCode|EXCEPTION_CODE_STR|FAILURE_BUCKET_ID|STACK_TEXT|^[0-9a-f]{2} [0-9a-f`]+ [0-9a-f`]+ " | Select-Object -First 45 | ForEach-Object { Write-Host $_.Line }
 }
