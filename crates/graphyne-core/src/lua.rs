@@ -73,7 +73,7 @@ pub fn lua_debug(progress: &dyn Fn(&str)) -> Result<PathBuf, String> {
     if std::env::var_os("GRAPHYNE_LUA_DEBUG_PATH").is_some_and(|p| !p.is_empty()) {
         return Err("GRAPHYNE_LUA_DEBUG_PATH doesn't point to the lua-debug extension folder".into());
     }
-    let (plat, sha256) = platform().ok_or("Lua debugging is available on Windows and Linux x64 for now")?;
+    let (plat, sha256) = platform().ok_or("Lua debugging needs 64-bit Windows, Linux x64 or macOS: lua-debug has no other builds")?;
     let dir = own_dir().ok_or("no folder for Graphyne's state")?;
     progress(&format!("Downloading the Lua debugger (lua-debug {LUA_DEBUG_VERSION}, about 10 MB, once)…"));
     let url = format!("https://open-vsx.org/api/actboy168/lua-debug/{plat}/{LUA_DEBUG_VERSION}/file/actboy168.lua-debug-{LUA_DEBUG_VERSION}@{plat}.vsix");

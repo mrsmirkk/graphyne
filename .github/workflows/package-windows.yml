@@ -53,3 +53,10 @@ jobs:
             dist/*-setup.exe
             dist/*-setup.exe.sha256
           retention-days: 30
+
+      # graphyne.pdb, for the stacks of crashes the release check catches (not released).
+      - uses: actions/upload-artifact@v7
+        with:
+          name: symbols-windows-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/graphyne.pdb
+          retention-days: 30

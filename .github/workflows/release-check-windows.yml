@@ -47,6 +47,10 @@ jobs:
           name: graphyne-windows-${{ matrix.arch }}
           path: package
 
+      - name: Crash dumps
+        shell: pwsh
+        run: ./.github/scripts/windows-crash-stacks.ps1 -Enable -Dumps crash-dumps
+
       - name: Check the package
         shell: pwsh
         env:
@@ -58,6 +62,18 @@ jobs:
               $zip = Get-ChildItem package\*.zip | Select-Object -First 1
               ./.github/scripts/windows-release-smoke.ps1 -Package $zip.FullName -Out release-check
           }
+
+      - uses: actions/download-artifact@v8
+        if: always() && inputs.tag == ''
+        continue-on-error: true
+        with:
+          name: symbols-windows-${{ matrix.arch }}
+          path: symbols
+
+      - name: Stacks of crashes
+        if: always()
+        shell: pwsh
+        run: ./.github/scripts/windows-crash-stacks.ps1 -Dumps crash-dumps -Symbols symbols -Out release-check
 
       - uses: actions/upload-artifact@v7
         if: always()
@@ -105,6 +121,10 @@ jobs:
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
 
+      - name: Crash dumps
+        shell: pwsh
+        run: ./.github/scripts/windows-crash-stacks.ps1 -Enable -Dumps crash-dumps
+
       - name: Check the installer
         shell: pwsh
         run: |
@@ -112,6 +132,18 @@ jobs:
           if (-not $setup) { "This release has no installer." | Out-File $env:GITHUB_STEP_SUMMARY -Append; exit 0 }
           $allUsers = "${{ matrix.mode }}" -eq "all users"
           ./.github/scripts/windows-release-smoke.ps1 -Setup $setup.FullName -Out release-check-setup -AllUsers:$allUsers
+
+      - uses: actions/download-artifact@v8
+        if: always() && inputs.tag == ''
+        continue-on-error: true
+        with:
+          name: symbols-windows-${{ matrix.arch }}
+          path: symbols
+
+      - name: Stacks of crashes
+        if: always()
+        shell: pwsh
+        run: ./.github/scripts/windows-crash-stacks.ps1 -Dumps crash-dumps -Symbols symbols -Out release-check-setup
 
       - uses: actions/upload-artifact@v7
         if: always()

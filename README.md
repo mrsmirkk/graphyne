@@ -501,6 +501,12 @@ installed is kept; run the installer again to add languages. The same is availab
 **Portable:** download `Graphyne-<version>-windows-x64.zip`, unpack it anywhere and run
 `graphyne.exe` (from a USB stick too).
 
+**32-bit Windows:** the same as `…-windows-x86-setup.exe` and `…-windows-x86.zip`. On 64-bit
+Windows use the x64 build (the x86 one runs there too, with the same tools). On 32-bit Windows
+the editor, Git, the terminal, databases, Run and most languages work; the debuggers and servers
+that have no 32-bit build aren't available there: CodeLLDB (C, C++, Rust), netcoredbg (C#), the
+Lua debugger and the Kotlin server. The language page installs what winget has in 32 bits.
+
 Graphyne keeps its own data in `%APPDATA%\Graphyne` (settings, recent projects, session, the
 tools it downloads) and `~/.config/graphyne` (extensions' settings, your `init.lua`); in a project
 it only adds `.graphyne/` (breakpoints) and, for Python, `.venv`.
@@ -551,7 +557,7 @@ Applications). macOS 11 or newer.
 With the `.deb` and the AppImage, extensions you install go to `~/.config/graphyne/plugins` (the
 program's own folder is read-only); the ones Graphyne comes with are copied there.
 
-**Requirements:** Windows 10 or 11 (x64) with a DirectX 11 GPU. JetBrains Mono and Inter are built
+**Requirements:** Windows 10 or 11 (x64; or Windows 10 32-bit with the x86 build) with a DirectX 11 GPU. JetBrains Mono and Inter are built
 in, so nothing needs to be installed for them. For language features, run and debug,
 install the toolchains you use (Python, Rust, Node.js, …) and their language servers — Graphyne
 tells you when something is missing.
