@@ -31,7 +31,16 @@ foreach ($dump in $files) {
     $text = Join-Path $Out "crash-$i.txt"
     if (-not $cdb) { "cdb (Windows SDK debugging tools) isn't installed: $($dump.Name) not read." | Out-File $text; continue }
     $sym = if ($Symbols -and (Test-Path $Symbols)) { (Resolve-Path $Symbols).Path } else { "" }
-    & $cdb -z $dump.FullName -y "$sym;srv*$env:RUNNER_TEMP\symcache*https://msdl.microsoft.com/download/symbols" -c ".lines -e;.ecxr;kn 40;!analyze -v;q" 2>&1 | Out-File $text -Encoding utf8
+    $symPath = "$sym;srv*$env:RUNNER_TEMP\symcache*https://msdl.microsoft.com/download/symbols"
+    $image = if ($sym) { @("-i", $sym) } else { @() }
+    & $cdb -z $dump.FullName -y $symPath @image -c ".lines -e;.ecxr;kn 40;!analyze -v;q" 2>&1 | Out-File $text -Encoding utf8
+    # The code around the first return address in graphyne.exe: the call that went wrong.
+    $ret = Get-Content $text | Select-String -Pattern '^[0-9a-f]{2} [0-9a-f]{8} ([0-9a-f]{8}) ' | Select-Object -First 1
+    if ($ret) {
+        $addr = $ret.Matches[0].Groups[1].Value
+        "`n==== code before $addr ====" | Out-File $text -Append -Encoding utf8
+        & $cdb -z $dump.FullName -y $symPath @image -c ".lines -e;ub $addr L40;u $addr L8;.ecxr;r;dps @esp-0x40 L0x30;q" 2>&1 | Out-File $text -Append -Encoding utf8
+    }
     Write-Host "== $($dump.Name) -> $text"
     Get-Content $text | Select-String -Pattern "ExceptionCode|EXCEPTION_CODE_STR|FAILURE_BUCKET_ID|STACK_TEXT|^[0-9a-f]{2} [0-9a-f`]+ [0-9a-f`]+ " | Select-Object -First 45 | ForEach-Object { Write-Host $_.Line }
 }
