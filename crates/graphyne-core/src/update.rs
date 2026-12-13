@@ -146,7 +146,7 @@ fn start_deb(deb: &Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
     const SCRIPT: &str = r#"pid=$1 deb=$2 elevate=$3
 while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
-state="${deb%/*}/.."
+state="$(cd "${deb%/*}/.." && pwd)"
 log="$state/update.log"
 if ! $elevate env DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "$deb" >"$log" 2>&1; then
     mv -f "$deb" "$state/" && deb="$state/${deb##*/}"
