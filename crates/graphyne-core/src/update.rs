@@ -135,16 +135,22 @@ pub fn start_setup(setup: &Path) -> Result<(), String> {
     cmd.spawn().map(drop).map_err(|e| format!("{}: {e}", setup.display()))
 }
 
+/// The last line of `update.log` when the `.deb` wasn't installed, followed by the kept package.
+const DEB_FAILED: &str = "graphyne-update-failed ";
+
 /// The `.deb` update: a shell that outlives Graphyne waits for it to quit, installs the package
-/// as root and starts Graphyne again (the old version, if the install was refused or failed).
-/// apt's output goes to `update.log` in the state folder.
+/// as root and starts Graphyne again. apt's output goes to `update.log` in the state folder. If
+/// the install was refused or failed, the old version starts and the package is kept in the
+/// state folder: [`failed_deb_install`] tells the user how to install it themselves.
 fn start_deb(deb: &Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
     const SCRIPT: &str = r#"pid=$1 deb=$2 elevate=$3
 while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
-log="${deb%/*}/../update.log"
+state="${deb%/*}/.."
+log="$state/update.log"
 if ! $elevate env DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "$deb" >"$log" 2>&1; then
-    echo failed >>"$log"
+    mv -f "$deb" "$state/" && deb="$state/${deb##*/}"
+    echo "graphyne-update-failed $deb" >>"$log"
 fi
 exec /usr/bin/graphyne --reopen-session"#;
     let elevate = std::env::var("GRAPHYNE_UPDATE_ELEVATE").ok().filter(|e| !e.trim().is_empty()).unwrap_or_else(|| "pkexec".into());
@@ -163,6 +169,44 @@ exec /usr/bin/graphyne --reopen-session"#;
         cmd.process_group(0);
     }
     cmd.spawn().map(drop).map_err(|e| format!("sh: {e}"))
+}
+
+/// The `.deb` update that Restart now couldn't install (see [`start_deb`]): why, in a few words,
+/// and the package, kept in the state folder. Said once: the log is set aside.
+pub fn failed_deb_install(state: &Path) -> Option<(String, PathBuf)> {
+    let log = state.join("update.log");
+    let text = std::fs::read_to_string(&log).ok()?;
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty()).rev();
+    let deb = PathBuf::from(lines.next()?.strip_prefix(DEB_FAILED)?);
+    let _ = std::fs::rename(&log, state.join("update.log.old"));
+    let last = lines.next().unwrap_or_default();
+    let lower = last.to_lowercase();
+    let reason = if lower.contains("pkexec") && lower.contains("not found") {
+        "the system has no pkexec to ask for your password".to_string()
+    } else if lower.contains("authentication agent") {
+        "there is no password prompt on this desktop (no polkit agent)".to_string()
+    } else if lower.contains("dismissed") || lower.contains("not authorized") {
+        "the password prompt was closed".to_string()
+    } else if last.is_empty() {
+        "apt failed".to_string()
+    } else {
+        last.trim_start_matches("E: ").to_string()
+    };
+    deb.is_file().then_some((reason, deb))
+}
+
+/// Packages kept by [`start_deb`] for versions this copy already is (or is newer than): installed
+/// by hand since, or superseded.
+pub fn clean_kept_debs(state: &Path) {
+    let Ok(current) = semver::Version::parse(&current_version()) else { return };
+    let Ok(entries) = std::fs::read_dir(state) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(version) = name.strip_prefix("Graphyne-").and_then(|n| n.strip_suffix(DEB_SUFFIX)) else { continue };
+        if semver::Version::parse(version).is_ok_and(|v| v <= current) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 pub fn exe_name() -> &'static str {
@@ -580,6 +624,26 @@ mod tests {
         assert_eq!((appimage.zip_url.as_str(), is_setup(&appimage), is_single_file(&appimage)), ("a19", false, true));
         // Not /opt/graphyne, or no dpkg record of it: not the .deb's copy.
         assert!(!installed_by_deb(&std::env::temp_dir()));
+    }
+
+    #[test]
+    fn a_refused_deb_install_is_told_once() {
+        let state = std::env::temp_dir().join(format!("graphyne-deb-failed-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        let deb = state.join("Graphyne-9.9.9-linux-x64.deb");
+        std::fs::write(&deb, "deb").unwrap();
+        assert_eq!(failed_deb_install(&state), None);
+        std::fs::write(state.join("update.log"), format!("graphyne-update: 6: pkexec: not found\n{DEB_FAILED}{}\n", deb.display())).unwrap();
+        assert_eq!(failed_deb_install(&state), Some(("the system has no pkexec to ask for your password".into(), deb.clone())));
+        // Once.
+        assert_eq!(failed_deb_install(&state), None);
+        std::fs::write(state.join("update.log"), format!("Error executing command as another user: Request dismissed\n{DEB_FAILED}{}\n", deb.display())).unwrap();
+        assert_eq!(failed_deb_install(&state).unwrap().0, "the password prompt was closed");
+        // Installed: nothing to say.
+        std::fs::write(state.join("update.log"), "Setting up graphyne (9.9.9) ...\n").unwrap();
+        assert_eq!(failed_deb_install(&state), None);
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]

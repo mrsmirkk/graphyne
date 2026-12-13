@@ -34,6 +34,8 @@ pub struct Updater {
     /// The checked installer of the new version (a copy the installer put in place), run by
     /// Restart now.
     setup: Option<std::path::PathBuf>,
+    /// A command the failed card offers to copy (installing the update by hand).
+    copy: Option<String>,
     _work: Option<Task<()>>,
     _timer: Task<()>,
 }
@@ -50,6 +52,8 @@ pub fn init(cx: &mut App) {
     // The installer an update ran. It started this copy and may still be finishing (its file is
     // in use until it exits): try again for a minute.
     if let Some(state) = graphyne_core::session::state_dir() {
+        let kept = state.clone();
+        cx.background_spawn(async move { update::clean_kept_debs(&kept) }).detach();
         let dir = state.join("update");
         cx.spawn(async move |cx| {
             for _ in 0..30 {
@@ -69,6 +73,7 @@ pub fn init(cx: &mut App) {
         dismissed: None,
         dev_build,
         setup: None,
+        copy: None,
         _work: None,
         _timer: cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(20)).await;
@@ -85,6 +90,16 @@ pub fn init(cx: &mut App) {
             }
         }),
     });
+    // The .deb the last Restart now couldn't install: say why and how to do it by hand.
+    if let Some((reason, deb)) = graphyne_core::session::state_dir().and_then(|s| update::failed_deb_install(&s)) {
+        let version = deb.file_name().map(|n| n.to_string_lossy().trim_start_matches("Graphyne-").trim_end_matches("-linux-x64.deb").to_string()).unwrap_or_default();
+        let command = format!("sudo apt install '{}'", deb.display());
+        updater.update(cx, |u, _| {
+            u.phase = Phase::Failed(format!("Graphyne {version} wasn't installed: {reason}. Install it from a terminal:\n{command}"));
+            u.copy = Some(command);
+            u.card = true;
+        });
+    }
     cx.set_global(GlobalUpdater(updater));
 }
 
@@ -102,6 +117,7 @@ pub fn failed(message: String, cx: &mut App) {
     if let Some(u) = get(cx) {
         u.update(cx, |u, cx| {
             u.phase = Phase::Failed(message);
+            u.copy = None;
             u.card = true;
             cx.notify();
         });
@@ -135,9 +151,12 @@ impl Updater {
                 return;
             }
             Phase::Checking | Phase::Downloading(_) | Phase::Ready(_) => return,
+            // The card saying how to install the update by hand stays until it's closed.
+            Phase::Failed(_) if !manual && self.card && self.copy.is_some() => return,
             _ => {}
         }
         self.phase = Phase::Checking;
+        self.copy = None;
         // The automatic check never takes away a card that is up: it may be the answer to a
         // Check for Updates a moment ago ("Graphyne is up to date"), still being read.
         self.card |= manual;
@@ -209,6 +228,7 @@ impl Updater {
         }
         if matches!(self.phase, Phase::UpToDate | Phase::Failed(_)) {
             self.phase = Phase::Idle;
+            self.copy = None;
         }
         self.card = false;
         cx.notify();
@@ -311,13 +331,15 @@ pub fn render_card(cx: &App) -> Option<gpui::AnyElement> {
                 hide("Later").into_any_element(),
             ],
         ),
-        Phase::Failed(e) => (
-            Icon::Warning,
-            c::YELLOW,
-            "Update failed".into(),
-            e.clone().into(),
-            vec![open_page("update-page", "Releases page", update::RELEASES_PAGE.to_string()).into_any_element(), hide("Close").into_any_element()],
-        ),
+        Phase::Failed(e) => {
+            let mut buttons = Vec::new();
+            if let Some(command) = u.copy.clone() {
+                buttons.push(button("update-copy", "Copy command", true).on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()))).into_any_element());
+            }
+            buttons.push(open_page("update-page", "Releases page", update::RELEASES_PAGE.to_string()).into_any_element());
+            buttons.push(hide("Close").into_any_element());
+            (Icon::Warning, c::YELLOW, "Update failed".into(), e.clone().into(), buttons)
+        }
     };
     Some(
         div()

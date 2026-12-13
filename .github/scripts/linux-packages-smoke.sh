@@ -103,6 +103,36 @@ cat > "$work/releases.json" <<JSON
 JSON
 
 export GRAPHYNE_UPDATE_URL="file://$work/releases.json" GRAPHYNE_UPDATE_CURRENT=9.9.8
+
+# .deb: first an install that is refused (`false` stands in for the password prompt). The old
+# version comes back, keeps the package and says on its card how to install it by hand.
+if [[ "$kind" == deb ]]; then
+    export GRAPHYNE_UPDATE_ELEVATE=false
+    start refused
+    if alive $pid "Refused install: update offered" refused && click_button $pid "Refused install: Update clicked" 60; then
+        for _ in $(seq 60); do [[ -f "$data/update/$newname.deb" ]] && break; sleep 1; done
+        sleep 2
+        old=$pid
+        if click_button $old "Refused install: Restart now clicked" 20; then
+            for _ in $(seq 20); do kill -0 $old 2>/dev/null || break; sleep 1; done
+            wait $old 2>/dev/null
+            pid=""
+            for _ in $(seq 60); do pid="$(pgrep -n -f -- "--reopen-session")" && [[ "$pid" != "$old" ]] && break; pid=""; sleep 1; done
+            for _ in $(seq 60); do [[ -n "$pid" && -n "$(win "$pid")" ]] && break; sleep 1; done
+            sleep 4
+            shot 02-update-refused
+            now="$(dpkg-query -W -f '${Version}' graphyne 2>/dev/null)"
+            cp "$data/update.log.old" "$out/update-refused.log" 2>/dev/null
+            report "Refused install: old version back, package kept" "$([[ -n "$pid" && "$now" == "${version/-/\~}" && -f "$data/$newname.deb" ]] && echo 1 || echo 0)" "dpkg: graphyne $now; running: ${pid:-none}; kept: $(ls "$data"/*.deb 2>/dev/null | sed "s|$HOME|~|" | tr '\n' ' ')"
+            # The card is up, its primary button "Copy command".
+            report "Refused install: the card says so" "$([[ -n "$pid" ]] && button "$pid" > /dev/null && echo 1 || echo 0)" "see 02-update-refused.png"
+        fi
+    fi
+    kill $pid 2>/dev/null; wait $pid 2>/dev/null
+    sleep 1
+    export GRAPHYNE_UPDATE_ELEVATE="sudo -n"
+fi
+
 start update
 if alive $pid "Update offered" update; then
     # The first check runs 20 s after the start.

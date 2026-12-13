@@ -160,7 +160,7 @@ Priority: optional
 Homepage: https://github.com/mrsmirkk/graphyne
 Installed-Size: $(du -sk "$deb_root" | cut -f1)
 Depends: $depends
-Recommends: git, mesa-vulkan-drivers
+Recommends: git, mesa-vulkan-drivers, pkexec | policykit-1
 Description: lightweight IDE
  Graphyne is a fast, native code editor written in Rust: language servers, a
  debugger, Git, a terminal and database tools built in, extensions in Lua.
