@@ -1,6 +1,6 @@
-# Builds the Windows (x64) release packages on demand: Actions → "Windows package" → Run
-# workflow. The portable zip, the installer (Inno Setup) and their .sha256 files are kept as the
-# run's artifact, to be attached to a release.
+# Builds the Windows release packages on demand: Actions → "Windows package" → Run workflow.
+# For 64-bit (x64) and 32-bit (x86) Windows: the portable zip, the installer (Inno Setup) and
+# their .sha256 files are kept as the run's artifacts, to be attached to a release.
 name: Windows package
 
 on:
@@ -13,15 +13,27 @@ env:
 
 jobs:
   package:
-    name: Build and package
+    name: Build and package (${{ matrix.arch }})
     runs-on: windows-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
 
       - name: Inno Setup
         shell: pwsh
@@ -30,11 +42,11 @@ jobs:
 
       - name: Package
         shell: pwsh
-        run: ./packaging/package-windows.ps1 -Installer
+        run: ./packaging/package-windows.ps1 -Installer -Arch ${{ matrix.arch }}
 
       - uses: actions/upload-artifact@v7
         with:
-          name: graphyne-windows-x64
+          name: graphyne-windows-${{ matrix.arch }}
           path: |
             dist/*.zip
             dist/*.zip.sha256

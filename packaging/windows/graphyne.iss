@@ -16,6 +16,10 @@
 #ifndef NumericVersion
   #define NumericVersion "0.0.0.0"
 #endif
+; x64 (the default) or x86 (32-bit Windows; also runs on 64-bit Windows).
+#ifndef Arch
+  #define Arch "x64"
+#endif
 #ifndef SourceDir
   #error SourceDir (the unpacked package) is required
 #endif
@@ -39,11 +43,13 @@ DefaultDirName={autopf}\Graphyne
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
+#if Arch == "x64"
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 MinVersion=10.0.17763
 OutputDir={#OutputDir}
-OutputBaseFilename=Graphyne-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=Graphyne-{#AppVersion}-windows-{#Arch}-setup
 SetupIconFile=..\..\crates\graphyne\graphyne.ico
 UninstallDisplayIcon={app}\graphyne.exe
 UninstallDisplayName=Graphyne

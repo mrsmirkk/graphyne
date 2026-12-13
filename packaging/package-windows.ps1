@@ -1,29 +1,31 @@
 # Builds and packages a portable Windows release of Graphyne into dist\.
-# Usage:  powershell -ExecutionPolicy Bypass -File packaging\package-windows.ps1 [-SkipBuild] [-Installer]
+# Usage:  powershell -ExecutionPolicy Bypass -File packaging\package-windows.ps1 [-SkipBuild] [-Installer] [-Arch x64|x86]
 # Also builds the installer (packaging\windows\graphyne.iss) when Inno Setup 6 is installed;
-# -Installer makes a missing Inno Setup an error.
-param([switch]$SkipBuild, [switch]$Installer)
+# -Installer makes a missing Inno Setup an error. -Arch x86 builds for 32-bit Windows
+# (rustup target add i686-pc-windows-msvc).
+param([switch]$SkipBuild, [switch]$Installer, [ValidateSet("x64", "x86")][string]$Arch = "x64")
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 
+$target = @{ x64 = "x86_64-pc-windows-msvc"; x86 = "i686-pc-windows-msvc" }[$Arch]
 if (-not $SkipBuild) {
     # LuaJIT's msvcbuild.bat runs the helper tools it just built from the current folder;
     # this variable (set by some shells / agents) forbids that.
     Remove-Item Env:NoDefaultCurrentDirectoryInExePath -ErrorAction SilentlyContinue
-    cargo build --release
-    if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+    cargo build --release --target $target
+    if ($LASTEXITCODE -ne 0) { throw "cargo build --release --target $target failed" }
 }
 
 $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
 $version = ($meta.packages | Where-Object { $_.name -eq "graphyne" }).version
-$name = "Graphyne-$version-windows-x64"
+$name = "Graphyne-$version-windows-$Arch"
 $dist = Join-Path $root "dist"
 $out = Join-Path $dist $name
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force $out | Out-Null
 
-Copy-Item (Join-Path $root "target\release\graphyne.exe") $out
+Copy-Item (Join-Path $root "target\$target\release\graphyne.exe") $out
 Copy-Item (Join-Path $root "packaging\README.md") $out
 Copy-Item (Join-Path $root "LICENSE") $out
 
@@ -39,11 +41,11 @@ foreach ($ext in Get-ChildItem (Join-Path $root "extensions") -Directory) {
     $grammar = Join-Path $ext.FullName "grammar"
     if (Test-Path (Join-Path $grammar "Cargo.toml")) {
         Push-Location $grammar
-        cargo build --release
+        cargo build --release --target $target
         $ok = $LASTEXITCODE -eq 0
         Pop-Location
         if (-not $ok) { throw "grammar build failed: $($ext.Name)" }
-        $dll = Get-ChildItem (Join-Path $grammar "target\release\*.dll") | Select-Object -First 1
+        $dll = Get-ChildItem (Join-Path $grammar "target\$target\release\*.dll") | Select-Object -First 1
         Copy-Item $dll.FullName (Join-Path $dest "$($ext.Name).dll")
     }
 }
@@ -93,7 +95,7 @@ $notices.Add("is available at https://crates.io and in their upstream repositori
 $notices.Add("gpui (Apache-2.0, Zed Industries) is used with small local changes to its Windows platform code;")
 $notices.Add("they are listed in third_party/gpui/GRAPHYNE-CHANGES.md of the Graphyne sources.")
 $notices.Add("")
-$crates = cargo tree -p graphyne -e normal,build --target x86_64-pc-windows-msvc --prefix none --format "{p}|{l}" |
+$crates = cargo tree -p graphyne -e normal,build --target $target --prefix none --format "{p}|{l}" |
     Where-Object { $_ -notmatch "\(\*\)" -and $_ -match "\|" } |
     ForEach-Object { ($_ -replace " \(proc-macro\)", "") -replace " \([A-Za-z]:\\.*?\)", "" } |
     Sort-Object -Unique
@@ -126,7 +128,7 @@ if ($iscc) {
     $m = [regex]::Match($version, '^(\d+)\.(\d+)\.(\d+)(?:-([a-z]+)\.(\d+))?')
     $last = if (-not $m.Groups[4].Success) { 9000 } else { @{ alpha = 0; beta = 1000; rc = 2000 }[$m.Groups[4].Value] + [int]$m.Groups[5].Value }
     $numeric = "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value).$last"
-    & $iscc /Q "/DAppVersion=$version" "/DNumericVersion=$numeric" "/DSourceDir=$out" "/DOutputDir=$dist" (Join-Path $root "packaging\windows\graphyne.iss")
+    & $iscc /Q "/DAppVersion=$version" "/DNumericVersion=$numeric" "/DArch=$Arch" "/DSourceDir=$out" "/DOutputDir=$dist" (Join-Path $root "packaging\windows\graphyne.iss")
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
     $setup = Join-Path $dist "$name-setup.exe"
     $setupHash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
