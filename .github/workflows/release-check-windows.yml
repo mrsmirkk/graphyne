@@ -27,19 +27,24 @@ jobs:
     if: inputs.tag == '' && !inputs.prebuilt
     uses: ./.github/workflows/package-windows.yml
 
+  # The zip, of the 64-bit and the 32-bit build (the runner's 64-bit Windows runs both).
   check:
-    name: Windows on a clean runner
+    name: Windows ${{ matrix.arch }} on a clean runner
     needs: package
     if: ${{ !cancelled() && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v8
         if: inputs.tag == ''
         with:
-          name: graphyne-windows-x64
+          name: graphyne-windows-${{ matrix.arch }}
           path: package
 
       - name: Check the package
@@ -48,7 +53,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ("${{ inputs.tag }}") {
-              ./.github/scripts/windows-release-smoke.ps1 -Tag "${{ inputs.tag }}" -Out release-check
+              ./.github/scripts/windows-release-smoke.ps1 -Tag "${{ inputs.tag }}" -Arch ${{ matrix.arch }} -Out release-check
           } else {
               $zip = Get-ChildItem package\*.zip | Select-Object -First 1
               ./.github/scripts/windows-release-smoke.ps1 -Package $zip.FullName -Out release-check
@@ -57,7 +62,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: release-check-windows
+          name: release-check-windows-${{ matrix.arch }}
           path: release-check/
           retention-days: 14
 
@@ -66,7 +71,7 @@ jobs:
   # default), and for everyone (Program Files; Graphyne then runs without administrator rights,
   # as a user who isn't elevated has it).
   setup:
-    name: Windows installer (${{ matrix.mode }}) on a clean runner
+    name: Windows installer (${{ matrix.arch }}, ${{ matrix.mode }}) on a clean runner
     needs: package
     if: ${{ !cancelled() && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
     runs-on: windows-latest
@@ -74,14 +79,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [current user, all users]
+        include:
+          - { arch: x64, mode: current user }
+          - { arch: x64, mode: all users }
+          - { arch: x86, mode: current user }
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v8
         if: inputs.tag == ''
         with:
-          name: graphyne-windows-x64
+          name: graphyne-windows-${{ matrix.arch }}
           path: package
 
       - name: The release's installer
@@ -89,7 +97,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download "${{ inputs.tag }}" -p "*-setup.exe" -p "*-setup.exe.sha256" -D package; exit 0
+        run: gh release download "${{ inputs.tag }}" -p "*-windows-${{ matrix.arch }}-setup.exe" -p "*-windows-${{ matrix.arch }}-setup.exe.sha256" -D package; exit 0
 
       # It builds the installer of a newer version to update to.
       - name: Inno Setup
@@ -108,7 +116,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: release-check-windows-setup-${{ matrix.mode == 'all users' && 'all-users' || 'current-user' }}
+          name: release-check-windows-setup-${{ matrix.arch }}-${{ matrix.mode == 'all users' && 'all-users' || 'current-user' }}
           path: release-check-setup/
           retention-days: 14
 

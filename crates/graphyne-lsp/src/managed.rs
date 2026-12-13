@@ -19,7 +19,7 @@ const JDTLS_URL: &str = "https://download.eclipse.org/jdtls/milestones/1.63.0/jd
 const JDTLS_SHA256: &str = "b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4";
 /// JetBrains' Kotlin server for this computer and its SHA-256 (from the `.sha256` file next to it).
 fn kotlin_package() -> Option<(&'static str, &'static str)> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+    match (std::env::consts::OS, graphyne_core::toolchain::machine_arch()) {
         ("windows", "x86_64") => Some((
             "https://download.jetbrains.com/language-server/kotlin-server/271.2085.0/kotlin-server-271.2085.0.win.zip",
             "da210a7d84a06f855b8b7b04c5bd54936d270e79f3ea13a9c6ddc2f1046b2a98",

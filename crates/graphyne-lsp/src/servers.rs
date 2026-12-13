@@ -274,7 +274,7 @@ fn typescript_exe(package: &Path) -> Option<PathBuf> {
         "macos" => "darwin",
         other => other,
     };
-    let arch = match std::env::consts::ARCH {
+    let arch = match graphyne_core::toolchain::machine_arch() {
         "x86_64" => "x64",
         "aarch64" => "arm64",
         other => other,

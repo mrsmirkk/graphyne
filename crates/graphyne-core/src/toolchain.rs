@@ -51,6 +51,18 @@ pub fn typescript_runner() -> &'static str {
 }
 
 /// A program on PATH (on Windows also `.exe` / `.cmd` / `.bat`), or in `~/.cargo/bin`.
+/// The computer's architecture, for the programs Graphyne downloads to run on their own
+/// (debuggers, language servers, uv): 32-bit Graphyne on 64-bit Windows still gets the 64-bit
+/// ones. Graphyne's own build (what it loads into itself, what it updates to) is
+/// `std::env::consts::ARCH`.
+pub fn machine_arch() -> &'static str {
+    // Windows sets this for 32-bit programs on 64-bit Windows.
+    if cfg!(all(windows, target_arch = "x86")) && std::env::var("PROCESSOR_ARCHITEW6432").is_ok_and(|a| a.eq_ignore_ascii_case("AMD64")) {
+        return "x86_64";
+    }
+    std::env::consts::ARCH
+}
+
 pub fn which(program: &str) -> Option<std::path::PathBuf> {
     let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
     let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();

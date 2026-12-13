@@ -17,7 +17,8 @@
 # user without administrator rights would have it (the runner's own processes are elevated), so
 # it can't write to its folder: extensions go to ~/.config/graphyne/plugins. The update runs
 # elevated, as after the UAC prompt.
-param([string]$Tag = "", [string]$Out = "smoke", [string]$Build = "", [string]$Package = "", [string]$Setup = "", [switch]$AllUsers)
+# -Arch x86 takes the 32-bit build of a release (-Tag); a package's own name says which it is.
+param([string]$Tag = "", [string]$Out = "smoke", [string]$Build = "", [string]$Package = "", [string]$Setup = "", [switch]$AllUsers, [ValidateSet("x64", "x86")][string]$Arch = "x64")
 $ErrorActionPreference = "Stop"
 $repo = "mrsmirkk/graphyne"
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -52,7 +53,8 @@ if ($Build) {
 } elseif ($Setup) {
     $source = Get-Item $Setup
     $name = $source.Name
-    $version = $name -replace "^Graphyne-(.*)-windows-x64-setup\.exe$", '$1'
+    $version = $name -replace "^Graphyne-(.*)-windows-x(64|86)-setup\.exe$", '$1'
+    if ($name -match "-windows-(x64|x86)-setup\.exe$") { $Arch = $Matches[1] }
     Copy-Item $source.FullName, "$($source.FullName).sha256" $work
     $setupExe = Join-Path $work $name
     $hash = (Get-FileHash $setupExe -Algorithm SHA256).Hash.ToLower()
@@ -110,7 +112,8 @@ if ($Build) {
 if ($Package) {
     $source = Get-Item $Package
     $name = $source.Name
-    $version = $name -replace "^Graphyne-(.*)-windows-x64\.zip$", '$1'
+    $version = $name -replace "^Graphyne-(.*)-windows-x(64|86)\.zip$", '$1'
+    if ($name -match "-windows-(x64|x86)\.zip$") { $Arch = $Matches[1] }
     Copy-Item $source.FullName, "$($source.FullName).sha256" $work
     $zip = Join-Path $work $name
     $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
@@ -119,7 +122,7 @@ if ($Package) {
 } else {
     if (-not $Tag) { $Tag = (gh api "repos/$repo/releases?per_page=1" --jq ".[0].tag_name") }
     $version = $Tag.TrimStart("v")
-    $name = "Graphyne-$version-windows-x64.zip"
+    $name = "Graphyne-$version-windows-$Arch.zip"
     $asset = gh api "repos/$repo/releases/tags/$Tag" --jq ".assets[] | select(.name == `"$name`")" | ConvertFrom-Json
     gh release download $Tag -R $repo -p $name -p "$name.sha256" -D $work --clobber
     $zip = Join-Path $work $name
@@ -140,6 +143,15 @@ $files = (Get-ChildItem $exe.Directory -Recurse -File | ForEach-Object { $_.Full
 $notices = Join-Path $exe.Directory "THIRD-PARTY-NOTICES.md"
 $noticeText = if (Test-Path $notices) { Get-Content $notices -Raw -Encoding UTF8 } else { "" }
 Report "Licences in the package" ($noticeText -match "JetBrains Mono 2\.304 and Inter 4\.1" -and $noticeText -notmatch "\([A-Za-z]:\\") "THIRD-PARTY-NOTICES.md lists the fonts, no build paths"
+}
+
+# The build is the one the package's name says: graphyne.exe's PE header names its machine.
+if (-not $Build) {
+    $bytes = [System.IO.File]::ReadAllBytes($exe.FullName)
+    $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+    $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
+    $built = @{ 0x8664 = "x64"; 0x14C = "x86" }[[int]$machine]
+    Report "graphyne.exe is the $Arch build" ($built -eq $Arch) "PE machine 0x$('{0:X}' -f $machine) ($built)"
 }
 
 # ---------------------------------------------------------------- driving the window
@@ -412,7 +424,7 @@ public static class Pixels {
         return $true
     }
 
-    $newName = "Graphyne-9.9.9-windows-x64"
+    $newName = "Graphyne-9.9.9-windows-$Arch"
     $newDir = Join-Path $work "new"
     if ($Setup) {
         # The installer of "9.9.9": the installed files again, with a marker file.
@@ -420,7 +432,7 @@ public static class Pixels {
         Get-ChildItem $exe.Directory | Where-Object { $_.Name -notlike "unins000.*" } | Copy-Item -Destination $newDir -Recurse
         Set-Content (Join-Path $newDir "UPDATE-MARKER.txt") "9.9.9"
         $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-        & $iscc /Q "/DAppVersion=9.9.9" "/DNumericVersion=9.9.9.0" "/DSourceDir=$newDir" "/DOutputDir=$work" (Join-Path $PSScriptRoot "..\..\packaging\windows\graphyne.iss") | Out-Null
+        & $iscc /Q "/DAppVersion=9.9.9" "/DNumericVersion=9.9.9.0" "/DArch=$Arch" "/DSourceDir=$newDir" "/DOutputDir=$work" (Join-Path $PSScriptRoot "..\..\packaging\windows\graphyne.iss") | Out-Null
         $newZip = Join-Path $work "$newName-setup.exe"
         Report "Installer of 9.9.9 built" (Test-Path $newZip) "$(if (Test-Path $newZip) { "$([math]::Round((Get-Item $newZip).Length / 1MB, 1)) MB" } else { "ISCC exit code $LASTEXITCODE" })"
     } else {

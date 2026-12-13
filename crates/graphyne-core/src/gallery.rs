@@ -48,6 +48,7 @@ pub fn catalog_url(setting: &str) -> String {
 pub fn platform() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => "windows-x64",
+        ("windows", "x86") => "windows-x86",
         ("windows", "aarch64") => "windows-arm64",
         ("linux", "x86_64") => "linux-x64",
         ("linux", "aarch64") => "linux-arm64",

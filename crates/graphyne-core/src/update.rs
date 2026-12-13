@@ -40,8 +40,9 @@ pub fn current_version() -> String {
 /// AppImage through the new AppImage.
 fn package_suffix() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") if app_dir().is_some_and(|d| installed_by_setup(&d)) => Some(SETUP_SUFFIX),
+        ("windows", "x86_64" | "x86") if app_dir().is_some_and(|d| installed_by_setup(&d)) => Some(SETUP_SUFFIX),
         ("windows", "x86_64") => Some("-windows-x64.zip"),
+        ("windows", "x86") => Some("-windows-x86.zip"),
         ("linux", "x86_64") if appimage().is_some() => Some(APPIMAGE_SUFFIX),
         ("linux", "x86_64") if app_dir().is_some_and(|d| installed_by_deb(&d)) => Some(DEB_SUFFIX),
         ("linux", "x86_64") => Some("-linux-x64.tar.gz"),
@@ -65,7 +66,8 @@ pub fn bundle_of(app_dir: &Path) -> Option<PathBuf> {
     is_bundle.then(|| bundle.to_path_buf())
 }
 
-const SETUP_SUFFIX: &str = "-windows-x64-setup.exe";
+/// The installer of this build: 32-bit Graphyne updates to the 32-bit one.
+const SETUP_SUFFIX: &str = if cfg!(target_arch = "x86") { "-windows-x86-setup.exe" } else { "-windows-x64-setup.exe" };
 
 /// The installer (`Graphyne-<version>-windows-x64-setup.exe`) put this copy in `app_dir`: its
 /// uninstaller is next to graphyne.exe.

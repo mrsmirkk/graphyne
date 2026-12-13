@@ -105,8 +105,9 @@ pub const UV_VERSION: &str = "0.13.9";
 /// uv's release package for this computer, the folder inside it that holds uv, and its SHA-256
 /// (as GitHub lists it).
 fn uv_package() -> Option<(&'static str, &'static str, &'static str)> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+    match (std::env::consts::OS, crate::toolchain::machine_arch()) {
         ("windows", "x86_64") => Some(("uv-x86_64-pc-windows-msvc.zip", "", "edd61f7f5728a56cc62455386661860bdfc7bab65872f39b0c25bdcc1d8e1beb")),
+        ("windows", "x86") => Some(("uv-i686-pc-windows-msvc.zip", "", "eb4bd7285a512ebc4122f65a21b72e3f7072610d62164f43ca6aca280c39f6fd")),
         ("linux", "x86_64") => Some((
             "uv-x86_64-unknown-linux-gnu.tar.gz",
             "uv-x86_64-unknown-linux-gnu",

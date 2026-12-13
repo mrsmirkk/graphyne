@@ -204,8 +204,9 @@ fn winget_install(package: &Package) -> Result<String, String> {
         // Without Visual Studio's C++ build tools, Rust's default (MSVC) toolchain can't link
         // programs, and rustup would offer a multi-GB Visual Studio install: use the GNU
         // toolchain, which brings its own linker.
-        progress("No Visual Studio C++ build tools here: Rust gets its GNU toolchain (x86_64-pc-windows-gnu).");
-        cmd.args(["--override", "-y --default-host x86_64-pc-windows-gnu"]);
+        let host = if graphyne_core::toolchain::machine_arch() == "x86" { "i686-pc-windows-gnu" } else { "x86_64-pc-windows-gnu" };
+        progress(&format!("No Visual Studio C++ build tools here: Rust gets its GNU toolchain ({host})."));
+        cmd.args(["--override", &format!("-y --default-host {host}")]);
     }
     let status = cmd.status().map_err(|e| format!("winget: {e}"))?;
     let code = status.code().unwrap_or(-1);
