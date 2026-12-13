@@ -571,6 +571,11 @@ impl Vm {
             info.provides = vm.reg.borrow().provides.get(&id).cloned().unwrap_or_default();
             report.push(info);
         }
+        log::info!(
+            "extensions in {}: {}",
+            dirs.plugins.display(),
+            report.iter().map(|p| format!("{}{}", p.name, if p.loaded { "" } else { " (not loaded)" })).collect::<Vec<_>>().join(", ")
+        );
         let _ = out.send(FromLua::Plugins(report));
         for e in &errors {
             let _ = out.send(FromLua::Notify { message: format!("Lua: {e}"), error: true });

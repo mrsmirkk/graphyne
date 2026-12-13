@@ -13,7 +13,11 @@
 # Explorer's menu, the uninstall entry) and `graphyne --install-tools`, updates through the
 # installer of a newer version, and uninstalls. It builds that installer, so Inno Setup 6 has to
 # be installed.
-param([string]$Tag = "", [string]$Out = "smoke", [string]$Build = "", [string]$Package = "", [string]$Setup = "")
+# -Setup … -AllUsers installs for everyone (Program Files) instead. Graphyne is then started as a
+# user without administrator rights would have it (the runner's own processes are elevated), so
+# it can't write to its folder: extensions go to ~/.config/graphyne/plugins. The update runs
+# elevated, as after the UAC prompt.
+param([string]$Tag = "", [string]$Out = "smoke", [string]$Build = "", [string]$Package = "", [string]$Setup = "", [switch]$AllUsers)
 $ErrorActionPreference = "Stop"
 $repo = "mrsmirkk/graphyne"
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -56,28 +60,43 @@ if ($Build) {
     Report "Installer $name ($([math]::Round($source.Length / 1MB, 1)) MB)" ($hash -eq $file) "SHA-256 $hash; .sha256 has $file"
     # As from a browser.
     Set-Content -Path $setupExe -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
-    $code = Invoke-Program $setupExe "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /COMPONENTS= /TASKS=addtopath,contextmenu /LOG=`"$Out\setup-install.log`"" 300
-    $appDir = "$env:LOCALAPPDATA\Programs\Graphyne"
+    $mode = if ($AllUsers) { "/ALLUSERS" } else { "/CURRENTUSER" }
+    $code = Invoke-Program $setupExe "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART $mode /COMPONENTS= /TASKS=addtopath,contextmenu /LOG=`"$Out\setup-install.log`"" 300
+    # Where an install for the current user and one for everyone put things.
+    if ($AllUsers) {
+        $appDir = "$env:ProgramFiles\Graphyne"
+        $root = "HKLM:"
+        $startMenu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Graphyne.lnk"
+        $pathScope = "Machine"
+    } else {
+        $appDir = "$env:LOCALAPPDATA\Programs\Graphyne"
+        $root = "HKCU:"
+        $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Graphyne.lnk"
+        $pathScope = "User"
+    }
     $exe = Get-Item "$appDir\graphyne.exe" -ErrorAction SilentlyContinue
-    Report "Install for the current user (no administrator rights)" ($code -eq 0 -and $exe -and (Test-Path "$appDir\unins000.exe")) "exit code $(if ($null -eq $code) { 'none: still running after 5 minutes, killed (see setup-install.log)' } else { $code }); %LOCALAPPDATA%\Programs\Graphyne: $((Get-ChildItem $appDir -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ')"
+    $installStep = if ($AllUsers) { "Install for everyone (Program Files)" } else { "Install for the current user (no administrator rights)" }
+    Report $installStep ($code -eq 0 -and $exe -and (Test-Path "$appDir\unins000.exe")) "exit code $(if ($null -eq $code) { 'none: still running after 5 minutes, killed (see setup-install.log)' } else { $code }); $($appDir): $((Get-ChildItem $appDir -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ')"
     if (-not $exe) { exit 1 }
-    $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{2687A74A-0E4A-41C1-B15D-80D239D453E9}_is1"
+    $uninstallKey = "$root\Software\Microsoft\Windows\CurrentVersion\Uninstall\{2687A74A-0E4A-41C1-B15D-80D239D453E9}_is1"
     $entry = Get-ItemProperty $uninstallKey -ErrorAction SilentlyContinue
     Report "Apps & features entry" ($entry -and $entry.DisplayVersion -eq $version -and $entry.DisplayName -eq "Graphyne") "$(if ($entry) { "$($entry.DisplayName) $($entry.DisplayVersion), $($entry.UninstallString)" } else { 'none' })"
-    $shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Graphyne.lnk"
+    $shortcut = $startMenu
     $target = if (Test-Path $shortcut) { (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath } else { "" }
     Report "Start menu shortcut" ($target -eq $exe.FullName) "Graphyne.lnk -> $target"
-    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    Report "On the user's PATH" (($userPath -split ";") -contains $appDir) "$appDir $(if (($userPath -split ';') -contains $appDir) { 'in' } else { 'not in' }) PATH"
-    $appPath = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\graphyne.exe" -ErrorAction SilentlyContinue).'(default)'
-    $menu = (Get-ItemProperty "HKCU:\Software\Classes\Directory\shell\Graphyne\command" -ErrorAction SilentlyContinue).'(default)'
-    $menuBg = (Get-ItemProperty "HKCU:\Software\Classes\Directory\Background\shell\Graphyne\command" -ErrorAction SilentlyContinue).'(default)'
+    $userPath = [Environment]::GetEnvironmentVariable("Path", $pathScope)
+    Report "On the $(if ($AllUsers) { "system's" } else { "user's" }) PATH" (($userPath -split ";") -contains $appDir) "$appDir $(if (($userPath -split ';') -contains $appDir) { 'in' } else { 'not in' }) PATH"
+    $appPath = (Get-ItemProperty "$root\Software\Microsoft\Windows\CurrentVersion\App Paths\graphyne.exe" -ErrorAction SilentlyContinue).'(default)'
+    $menu = (Get-ItemProperty "$root\Software\Classes\Directory\shell\Graphyne\command" -ErrorAction SilentlyContinue).'(default)'
+    $menuBg = (Get-ItemProperty "$root\Software\Classes\Directory\Background\shell\Graphyne\command" -ErrorAction SilentlyContinue).'(default)'
     Report "Win+R graphyne, Explorer's Open with Graphyne" ($appPath -eq $exe.FullName -and $menu -match [regex]::Escape($exe.FullName) -and $menuBg -match "%V") "App Paths: $appPath; folder: $menu; background: $menuBg"
     $notices = Join-Path $appDir "THIRD-PARTY-NOTICES.md"
     $noticeText = if (Test-Path $notices) { Get-Content $notices -Raw -Encoding UTF8 } else { "" }
     Report "Licences installed" ($noticeText -match "JetBrains Mono 2\.304 and Inter 4\.1") "THIRD-PARTY-NOTICES.md"
     # The language page's command, for languages whose toolchain the runner has (Node.js, Python):
-    # their debuggers and language servers, into a separate data folder.
+    # their debuggers and language servers, into a separate data folder. (Checked once: with the
+    # install for the current user.)
+    if (-not $AllUsers) {
     $toolsState = Join-Path $work "tools-state"
     $env:GRAPHYNE_STATE_DIR = $toolsState
     $t = Start-Process $exe.FullName -ArgumentList @("--install-tools", "javascript,python", "--no-wait") -PassThru -RedirectStandardOutput "$Out\install-tools.out" -RedirectStandardError "$Out\install-tools.log"
@@ -86,6 +105,7 @@ if ($Build) {
     $toolsOut = Get-Content "$Out\install-tools.out" -Raw -ErrorAction SilentlyContinue
     $summaryLines = ($toolsOut -split "`n" | Where-Object { $_ -match "^\s+(ok|FAILED)\s" } | ForEach-Object { $_.Trim() }) -join "; "
     Report "graphyne --install-tools javascript,python" ($t.ExitCode -eq 0 -and $toolsOut -match "ok\s+JavaScript / TypeScript debugger: js-debug" -and $toolsOut -match "ok\s+Python debugger: debugpy") "exit code $($t.ExitCode): $summaryLines"
+    }
 } else {
 if ($Package) {
     $source = Get-Item $Package
@@ -159,6 +179,50 @@ public static class Win {
     }
 }
 "@
+# A program started without administrator rights, as a user who isn't elevated runs it: the
+# runner's token with the Administrators group for deny only (Safer's "Normal User" level).
+# stdout and stderr go to files; the environment is this script's.
+Add-Type @"
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+public static class Lowered {
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SaferCreateLevel(uint scope, uint level, uint flags, out IntPtr h, IntPtr reserved);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SaferComputeTokenFromLevel(IntPtr level, IntPtr inToken, out IntPtr outToken, uint flags, IntPtr reserved);
+    [DllImport("advapi32.dll")] static extern bool SaferCloseLevel(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool SetHandleInformation(IntPtr h, uint mask, uint flags);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct STARTUPINFO {
+        public int cb; public string lpReserved, lpDesktop, lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateProcessAsUser(IntPtr token, string app, System.Text.StringBuilder cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+    public static int Start(string exe, string args, string stdout, string stderr) {
+        IntPtr level, token;
+        if (!SaferCreateLevel(2, 0x20000, 1, out level, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception();
+        try { if (!SaferComputeTokenFromLevel(level, IntPtr.Zero, out token, 0, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception(); }
+        finally { SaferCloseLevel(level); }
+        using (var o = new FileStream(stdout, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
+        using (var e = new FileStream(stderr, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) {
+            IntPtr ho = o.SafeFileHandle.DangerousGetHandle(), he = e.SafeFileHandle.DangerousGetHandle();
+            SetHandleInformation(ho, 1, 1); SetHandleInformation(he, 1, 1);
+            var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(si); si.dwFlags = 0x100; si.hStdOutput = ho; si.hStdError = he;
+            PROCESS_INFORMATION pi;
+            var cmd = new System.Text.StringBuilder("\"" + exe + "\" " + args);
+            bool ok = CreateProcessAsUser(token, exe, cmd, IntPtr.Zero, IntPtr.Zero, true, 0x400, IntPtr.Zero, Path.GetDirectoryName(exe), ref si, out pi);
+            int err = Marshal.GetLastWin32Error();
+            CloseHandle(token);
+            if (!ok) throw new System.ComponentModel.Win32Exception(err);
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+            return pi.dwProcessId;
+        }
+    }
+}
+"@
+# Graphyne without administrator rights (an install for everyone, but for the update).
+$lowered = [bool]$AllUsers
 $shell = New-Object -ComObject WScript.Shell
 function Shot([string]$name) {
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -172,7 +236,11 @@ function Keys([string]$keys, [int]$wait = 1500) { $shell.SendKeys($keys); Start-
 function Start-Graphyne([string]$log, [string[]]$arguments = @()) {
     $env:GRAPHYNE_STARTUP_TRACE = "1"
     $env:RUST_LOG = "info"
-    $p = if ($arguments.Count) { Start-Process $exe.FullName -ArgumentList $arguments -PassThru -RedirectStandardError "$Out\$log.log" -RedirectStandardOutput "$Out\$log.out" }
+    $p = if ($script:lowered) {
+             $q = Get-Process -Id ([Lowered]::Start($exe.FullName, ($arguments -join " "), "$Out\$log.out", "$Out\$log.log"))
+             $null = $q.Handle   # kept open, for its exit code later
+             $q
+         } elseif ($arguments.Count) { Start-Process $exe.FullName -ArgumentList $arguments -PassThru -RedirectStandardError "$Out\$log.log" -RedirectStandardOutput "$Out\$log.out" }
          else { Start-Process $exe.FullName -PassThru -RedirectStandardError "$Out\$log.log" -RedirectStandardOutput "$Out\$log.out" }
     $deadline = (Get-Date).AddSeconds(40)
     while ((Get-Date) -lt $deadline -and -not $p.HasExited -and -not [Win]::Windows([uint32]$p.Id).Count) { Start-Sleep -Milliseconds 300 }
@@ -254,6 +322,27 @@ $data = "$env:APPDATA\Graphyne"
 $kept = (Get-ChildItem $data -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($data.Length + 1) }) -join ", "
 Report "Data folder" ((Test-Path "$data\session.json")) "%APPDATA%\Graphyne: $kept"
 
+# Extensions: next to graphyne.exe, or in ~/.config/graphyne/plugins when Graphyne can't write
+# there (an install for everyone, started without administrator rights).
+$configPlugins = "$env:USERPROFILE\.config\graphyne\plugins"
+$userPlugins = if ($AllUsers) { $configPlugins } else { Join-Path $exe.Directory.FullName "plugins" }
+if ($AllUsers) {
+    # The test's own premise: a program started this way can't write to Program Files.
+    $probe = Join-Path $exe.Directory.FullName "write-probe.txt"
+    $c = Get-Process -Id ([Lowered]::Start("$env:SystemRoot\System32\cmd.exe", "/c echo x> `"$probe`"", "$Out\probe.out", "$Out\probe.err"))
+    $c.WaitForExit(10000) | Out-Null
+    Report "Without administrator rights, the program folder is read-only" (-not (Test-Path $probe)) "$(if (Test-Path $probe) { 'cmd wrote ' + $probe } else { (Get-Content "$Out\probe.err" -Raw).Trim() })"
+    Remove-Item $probe -ErrorAction SilentlyContinue
+    $seeded = (Get-ChildItem $configPlugins -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ", "
+    Report "Bundled extensions copied to ~/.config/graphyne/plugins" (Test-Path "$configPlugins\nord-theme\plugin.json") "plugins: $(if ($seeded) { $seeded } else { 'none' })"
+}
+# An extension the user installs (not into a build's folder).
+if (-not $Build) {
+    New-Item -ItemType Directory -Force "$userPlugins\my-own" | Out-Null
+    Set-Content "$userPlugins\my-own\plugin.json" '{ "id": "my-own", "name": "My own", "version": "0.1.0" }'
+    Set-Content "$userPlugins\my-own\init.lua" "-- an extension the user installed"
+}
+
 # 3. A start without arguments reopens the project with its tabs.
 $p = Start-Graphyne "reopen"
 if (Alive $p "Session restored") {
@@ -261,6 +350,9 @@ if (Alive $p "Session restored") {
     Report "Session restored" ((Title $p) -match "demo") "window: $(Title $p)"
     Stop-Process -Id $p.Id -Force
 }
+$loadedLine = Select-String -Path "$Out\reopen.log" -Pattern "extensions in " -SimpleMatch | Select-Object -First 1
+$loadedText = if ($loadedLine) { $loadedLine.Line.Substring($loadedLine.Line.IndexOf("extensions in ")) } else { "" }
+if (-not $Build) { Report "The user's extension loaded" ($loadedText.StartsWith("extensions in ${userPlugins}:") -and $loadedText -match "My own(,|$)") "$(if ($loadedText) { $loadedText.Replace($env:USERPROFILE, '~') } else { 'no extensions line' })" }
 
 # 4. Updating itself, as a user does it (a package, not a build): a newer release (this package
 # again as 9.9.9, with a marker file, in a local release list) brings up the card; Update, then
@@ -344,8 +436,9 @@ public static class Pixels {
         '","browser_download_url":"' + (& $fileUrl $newZip) + '","size":' + (Get-Item $newZip).Length + ',"digest":"sha256:' + $newSha + '"}]}]'
     Set-Content $list $json -Encoding ascii
     $appDir = $exe.Directory.FullName
-    New-Item -ItemType Directory -Force "$appDir\plugins\my-own" | Out-Null
-    Set-Content "$appDir\plugins\my-own\plugin.json" '{ "id": "my-own", "name": "My own", "version": "0.1.0" }'
+    # Updating an install for everyone takes administrator rights: the update's installer runs
+    # after the UAC prompt. Here, Graphyne itself runs elevated for it.
+    $lowered = $false
 
     $env:GRAPHYNE_UPDATE_URL = & $fileUrl $list
     $env:GRAPHYNE_UPDATE_CURRENT = "9.9.8"
@@ -394,8 +487,8 @@ public static class Pixels {
                     while ((Get-Date) -lt $deadline -and (Test-Path "$env:APPDATA\Graphyne\update")) { Start-Sleep -Seconds 1 }
                 }
                 if (Test-Path "$env:APPDATA\Graphyne\update") { $left = "$left update\" }
-                $plugins = (Get-ChildItem "$appDir\plugins" | ForEach-Object { $_.Name }) -join ", "
-                Report "After the update: user plugin kept, nothing left over" ((Test-Path "$appDir\plugins\my-own\plugin.json") -and -not $left) "plugins: $plugins$(if ($left) { "; left: $left" })"
+                $plugins = (Get-ChildItem $userPlugins | ForEach-Object { $_.Name }) -join ", "
+                Report "After the update: user plugin kept, nothing left over" ((Test-Path "$userPlugins\my-own\plugin.json") -and -not $left) "plugins: $plugins$(if ($left) { "; left: $left" })"
                 if ($Setup) {
                     $entry = Get-ItemProperty $uninstallKey -ErrorAction SilentlyContinue
                     Report "Installed version now 9.9.9" ((Test-Path $marker) -and $entry.DisplayVersion -eq "9.9.9") "UPDATE-MARKER.txt $(if (Test-Path $marker) { 'present' } else { 'missing' }); Apps & features: $($entry.DisplayVersion)"
@@ -417,14 +510,14 @@ if ($Setup) {
     $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline -and ((Test-Path "$appDir\graphyne.exe") -or (Test-Path "$appDir\unins000.exe"))) { Start-Sleep -Seconds 1 }
     Start-Sleep -Seconds 2
-    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $userPath = [Environment]::GetEnvironmentVariable("Path", $pathScope)
     $gone = [ordered]@{
         "graphyne.exe" = -not (Test-Path "$appDir\graphyne.exe")
         "uninstall entry" = -not (Test-Path $uninstallKey)
-        "Start menu" = -not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Graphyne.lnk")
+        "Start menu" = -not (Test-Path $startMenu)
         "PATH" = -not (($userPath -split ";") -contains $appDir)
-        "App Paths" = -not (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\graphyne.exe")
-        "Explorer menu" = -not (Test-Path "HKCU:\Software\Classes\Directory\shell\Graphyne") -and -not (Test-Path "HKCU:\Software\Classes\Directory\Background\shell\Graphyne")
+        "App Paths" = -not (Test-Path "$root\Software\Microsoft\Windows\CurrentVersion\App Paths\graphyne.exe")
+        "Explorer menu" = -not (Test-Path "$root\Software\Classes\Directory\shell\Graphyne") -and -not (Test-Path "$root\Software\Classes\Directory\Background\shell\Graphyne")
     }
     $still = ($gone.GetEnumerator() | Where-Object { -not $_.Value } | ForEach-Object { $_.Key }) -join ", "
     $rest = if (Test-Path $appDir) { (Get-ChildItem $appDir -Recurse -File | ForEach-Object { $_.FullName.Substring($appDir.Length + 1) }) -join ", " } else { "folder removed" }
@@ -441,7 +534,7 @@ $bad = Get-ChildItem "$Out\*.log" | Select-String -Pattern "panicked|\bERROR\b" 
 Report "No panics or errors in the logs" (-not $bad) "$(@($bad).Count) lines"
 $bad | Out-File "$Out\log-errors.txt"
 
-$summary = @("### Graphyne $version on a clean Windows runner", "", "| Step | Result | Note |", "|---|---|---|") + $results
+$summary = @("### Graphyne $version on a clean Windows runner$(if ($Setup) { if ($AllUsers) { ': installed for everyone' } else { ': installed for the current user' } })", "", "| Step | Result | Note |", "|---|---|---|") + $results
 $summary | Out-File "$Out\summary.md" -Encoding utf8
 if ($env:GITHUB_STEP_SUMMARY) { $summary | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
 exit [int]($failed -gt 0)
