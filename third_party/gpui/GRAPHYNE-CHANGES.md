@@ -98,5 +98,10 @@ from `Cargo.toml`. Everything else is unchanged except:
   `f32` through a `From<f64>` bound (future-incompatibility lint, issue 154024); the literals
   are `f32`.
 
+- `Cargo.toml`, `src/platform/test/dispatcher.rs` — the `test-support` feature (Graphyne's UI
+  tests) pulled in `leak-detection` and the `backtrace` crate, which nothing else here needs. It
+  no longer turns on `leak-detection`, and the test dispatcher records the waiting future's
+  backtrace with `std::backtrace` instead.
+
 To update gpui: copy the new release over this folder (minus `examples/`, `docs/`), drop the
 `[[example]]` tables again and re-apply the changes above.

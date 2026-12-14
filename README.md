@@ -676,8 +676,13 @@ no sandbox.
 
 ```powershell
 cargo build --release          # → target\release\graphyne.exe
-cargo test --workspace         # unit tests of all crates
+cargo test --workspace         # unit tests of all crates, and the UI tests
 ```
+
+The UI tests (`crates/graphyne-ui/src/ui_tests/`) open project windows in GPUI's test platform:
+no screen and no GPU, keys and clicks through the real keymap and views, then they check the
+views and the files on disk. They start no language servers, shells or plugins, and keep their
+state in the system temp folder.
 
 > If the build of LuaJIT fails with *"'minilua' is not recognized"*, your environment sets
 > `NoDefaultCurrentDirectoryInExePath` (some shells and tools do). Remove it for the build:

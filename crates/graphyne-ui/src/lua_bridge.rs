@@ -154,6 +154,10 @@ pub fn init(cx: &mut App) {
 }
 
 pub fn register(ws: WeakEntity<Workspace>, window: AnyWindowHandle, cx: &mut App) {
+    // No plugin host (UI tests): nothing to tell it.
+    if !cx.has_global::<LuaState>() {
+        return;
+    }
     let st = cx.global_mut::<LuaState>();
     st.workspaces.retain(|(w, _)| w.upgrade().is_some());
     st.workspaces.push((ws.clone(), window));

@@ -460,6 +460,7 @@ impl Render for FindPanel {
                 .child(
                     div()
                         .id("find-replace-all")
+                        .debug_selector(|| "find-replace-all".into())
                         .flex()
                         .flex_none()
                         .items_center()
@@ -1862,6 +1863,7 @@ impl Render for GitPanel {
                             .child(
                                 div()
                                     .id("commit")
+                        .debug_selector(|| "commit".into())
                                     .flex()
                                     .items_center()
                                     .justify_center()
