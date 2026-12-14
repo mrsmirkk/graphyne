@@ -46,6 +46,53 @@ jobs:
           path: smoke/
           retention-days: 7
 
+  # The experimental 32-bit build: the same tests and the same window, on the runner's 64-bit
+  # Windows. Not one of the checks a pull request must pass, but a failure here is a bug to look
+  # at (32-bit Windows calls some functions differently, see third_party/portable-pty).
+  windows-x86:
+    name: Windows x86 — build and tests
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86
+
+      - name: Build
+        run: cargo build --locked --workspace --target i686-pc-windows-msvc
+
+      - name: Tests
+        run: cargo test --locked --workspace --target i686-pc-windows-msvc
+
+      - name: Crash dumps
+        shell: pwsh
+        run: ./.github/scripts/windows-crash-stacks.ps1 -Enable -Dumps crash-dumps
+
+      - name: Smoke test on the runner's desktop
+        shell: pwsh
+        run: ./.github/scripts/windows-release-smoke.ps1 -Build target\i686-pc-windows-msvc\debug\graphyne.exe -Out smoke
+
+      - name: Stacks of crashes
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force symbols | Out-Null
+          Copy-Item target\i686-pc-windows-msvc\debug\graphyne.pdb, target\i686-pc-windows-msvc\debug\graphyne.exe symbols -ErrorAction SilentlyContinue
+          ./.github/scripts/windows-crash-stacks.ps1 -Dumps crash-dumps -Symbols symbols -Out smoke
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-x86-smoke
+          path: smoke/
+          retention-days: 7
+
   linux:
     name: Linux — build and tests
     runs-on: ubuntu-24.04

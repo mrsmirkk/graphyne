@@ -3,13 +3,17 @@
 # Before running it: the version in Cargo.toml is the new one, and
 # packaging/release-notes/v<version>.md holds its notes (what users read on the release page; the
 # SHA-256 list is added here). Then this workflow
-#   1. builds every package (Windows zip and installer, macOS arm64 and x64, Linux x64),
+#   1. builds every package (Windows x64 zip and installer, macOS arm64 and x64, Linux x64; and
+#      the experimental Windows x86 zip and installer),
 #   2. puts them, checked against their .sha256 files, in a draft release v<version> for this
 #      commit,
 #   3. checks those same packages on clean Windows, macOS and Linux runners (the release checks:
 #      first start, main paths, updating through the card, the installer),
 #   4. publishes the release only when every check passed: the tag is made then, and Graphyne
 #      offers the version to its users. A version with a "-" (0.2.0-beta.1) is a pre-release.
+# The x86 build is apart: when it doesn't build or its checks fail, the release goes out without
+# it (its files are taken off the draft, the run's summary says so), and 32-bit Graphyne stays
+# on the version it has (it only updates to releases that have its own package).
 # With "publish" off, or from another branch, it stops at the draft (to look at; delete it after).
 name: Release
 
@@ -62,6 +66,14 @@ jobs:
   windows:
     needs: prepare
     uses: ./.github/workflows/package-windows.yml
+    with:
+      archs: '["x64"]'
+
+  windows-x86:
+    needs: prepare
+    uses: ./.github/workflows/package-windows.yml
+    with:
+      archs: '["x86"]'
 
   macos:
     needs: prepare
@@ -73,7 +85,9 @@ jobs:
 
   draft:
     name: Draft release
-    needs: [prepare, windows, macos, linux]
+    needs: [prepare, windows, macos, linux, windows-x86]
+    # Without the x86 build too.
+    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -87,9 +101,17 @@ jobs:
       - name: Every package, as its .sha256 says
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          X86: ${{ needs.windows-x86.result }}
         run: |
           cd dist
-          for suffix in windows-x64-setup.exe windows-x64.zip macos-arm64.zip macos-x64.zip linux-x64.tar.gz linux-x64.deb linux-x64.AppImage windows-x86-setup.exe windows-x86.zip; do
+          suffixes="windows-x64-setup.exe windows-x64.zip macos-arm64.zip macos-x64.zip linux-x64.tar.gz linux-x64.deb linux-x64.AppImage"
+          if [[ $X86 == success ]]; then
+              suffixes+=" windows-x86-setup.exe windows-x86.zip"
+          else
+              echo "::warning::the Windows x86 build failed: this release goes out without it"
+              rm -f Graphyne-*-windows-x86*
+          fi
+          for suffix in $suffixes; do
               file="Graphyne-$VERSION-$suffix"
               [[ -f $file && -f $file.sha256 ]] || { echo "::error::$file (or its .sha256) wasn't built"; ls -l; exit 1; }
               want=$(tr -d '\r' < "$file.sha256" | cut -d' ' -f1)
@@ -130,6 +152,15 @@ jobs:
     uses: ./.github/workflows/release-check-windows.yml
     with:
       prebuilt: true
+      archs: '["x64"]'
+
+  check-windows-x86:
+    needs: [draft, windows-x86]
+    if: ${{ !cancelled() && needs.draft.result == 'success' && needs.windows-x86.result == 'success' }}
+    uses: ./.github/workflows/release-check-windows.yml
+    with:
+      prebuilt: true
+      archs: '["x86"]'
 
   check-macos-linux:
     needs: draft
@@ -139,17 +170,29 @@ jobs:
 
   publish:
     name: Publish
-    needs: [prepare, draft, check-windows, check-macos-linux]
-    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: [prepare, draft, check-windows, check-macos-linux, check-windows-x86]
+    # Whatever came of the x86 build and its checks.
+    if: ${{ !cancelled() && inputs.publish && github.ref == 'refs/heads/main' && needs.draft.result == 'success' && needs.check-windows.result == 'success' && needs.check-macos-linux.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Publish the draft
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          X86: ${{ needs.check-windows-x86.result }}
         run: |
           id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .id")
           [[ -n $id ]] || { echo "::error::no draft for $TAG"; exit 1; }
+          if [[ $X86 != success ]]; then
+              # The x86 build didn't pass: its files and their SHA-256 lines leave the draft.
+              for asset in $(gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" --jq '.[] | select(.name | contains("-windows-x86")) | .id'); do
+                  gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset"
+              done
+              gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq .body | grep -v -- "-windows-x86" > body.md || true
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F body=@body.md > /dev/null
+              echo "::warning::the Windows x86 build didn't pass its checks ($X86): published without it"
+              echo "Published without the Windows x86 build (its checks: $X86)." >> "$GITHUB_STEP_SUMMARY"
+          fi
           url=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false --jq .html_url)
           git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$TAG"
           echo "Published: $url" >> "$GITHUB_STEP_SUMMARY"

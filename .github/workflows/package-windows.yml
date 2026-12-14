@@ -1,12 +1,21 @@
 # Builds the Windows release packages on demand: Actions → "Windows package" → Run workflow.
-# For 64-bit (x64) and 32-bit (x86) Windows: the portable zip, the installer (Inno Setup) and
-# their .sha256 files are kept as the run's artifacts, to be attached to a release.
+# For 64-bit (x64) and 32-bit (x86, experimental) Windows: the portable zip, the installer (Inno
+# Setup) and their .sha256 files are kept as the run's artifacts, to be attached to a release.
 name: Windows package
 
 on:
   workflow_dispatch:
-  # Also built by "Release check (Windows)" when it checks the current sources.
+    inputs:
+      archs:
+        description: 'Builds, as a JSON list: ["x64", "x86"], ["x64"] or ["x86"]'
+        default: '["x64", "x86"]'
+  # Also built by "Release check (Windows)" when it checks the current sources, and by the release
+  # (x64 and x86 apart: a failed x86 build doesn't hold the release back).
   workflow_call:
+    inputs:
+      archs:
+        type: string
+        default: '["x64", "x86"]'
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,17 +28,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            target: x86_64-pc-windows-msvc
-          - arch: x86
-            target: i686-pc-windows-msvc
+        arch: ${{ fromJSON(inputs.archs) }}
+    env:
+      TARGET: ${{ matrix.arch == 'x86' && 'i686-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ env.TARGET }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -64,6 +71,6 @@ jobs:
         with:
           name: symbols-windows-${{ matrix.arch }}
           path: |
-            target/${{ matrix.target }}/release/graphyne.pdb
-            target/${{ matrix.target }}/release/graphyne.exe
+            target/${{ env.TARGET }}/release/graphyne.pdb
+            target/${{ env.TARGET }}/release/graphyne.exe
           retention-days: 30

@@ -501,7 +501,9 @@ installed is kept; run the installer again to add languages. The same is availab
 **Portable:** download `Graphyne-<version>-windows-x64.zip`, unpack it anywhere and run
 `graphyne.exe` (from a USB stick too).
 
-**32-bit Windows:** the same as `…-windows-x86-setup.exe` and `…-windows-x86.zip`. On 64-bit
+**32-bit Windows (experimental):** the same as `…-windows-x86-setup.exe` and `…-windows-x86.zip`.
+It's checked like the x64 build, but on 64-bit Windows only, and a release may come without it
+(when its checks fail, the rest is released and 32-bit Graphyne stays on its version). On 64-bit
 Windows use the x64 build (the x86 one runs there too, with the same tools). On 32-bit Windows
 the editor, Git, the terminal, databases, Run and most languages work; the debuggers and servers
 that have no 32-bit build aren't available there: CodeLLDB (C, C++, Rust), netcoredbg (C#), the
