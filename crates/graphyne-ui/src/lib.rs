@@ -38,6 +38,8 @@ mod terminal_view;
 mod test_runner;
 mod text_input;
 mod theme;
+#[cfg(test)]
+mod ui_tests;
 mod updater;
 mod welcome;
 mod window_fit;

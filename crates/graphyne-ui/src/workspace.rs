@@ -689,7 +689,10 @@ impl Workspace {
         ws.index_project(cx);
         ws.start_watcher(cx);
         ws.check_requirements(cx);
-        ws.terminal.update(cx, |t, cx| t.ensure_terminal(cx));
+        // UI tests open no shell (the terminal has its own tests in graphyne-terminal).
+        if !cfg!(test) {
+            ws.terminal.update(cx, |t, cx| t.ensure_terminal(cx));
+        }
         let (dbg, tests, problems, http) = (ws.debugger.clone(), ws.test_runner.clone(), ws.problems.clone(), ws.http.clone());
         ws.terminal.update(cx, |t, cx| {
             t.debugger = Some(dbg);
@@ -706,6 +709,24 @@ impl Workspace {
     /// Open editors (for settings that change how they look).
     pub fn editors(&self, cx: &App) -> Vec<Entity<crate::editor::Editor>> {
         self.panes.iter().flat_map(|p| p.read(cx).editors().cloned().collect::<Vec<_>>()).collect()
+    }
+
+    /// The notifications shown, newest first (UI tests).
+    #[cfg(test)]
+    pub(crate) fn notification_texts(&self) -> Vec<String> {
+        self.notifications.iter().map(|n| n.text.to_string()).collect()
+    }
+
+    /// Tabs in the left and the right half (UI tests).
+    #[cfg(test)]
+    pub(crate) fn half_lengths(&self, cx: &App) -> [usize; 2] {
+        [self.panes[0].read(cx).len(), self.panes[1].read(cx).len()]
+    }
+
+    /// The editor of the focused half's active tab (UI tests).
+    #[cfg(test)]
+    pub(crate) fn active_editor(&self, cx: &App) -> Option<Entity<crate::editor::Editor>> {
+        self.pane().read(cx).active_editor()
     }
 
     /// The editor half with the focus (the only one when not split).

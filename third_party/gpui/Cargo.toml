@@ -54,7 +54,6 @@ macos-blade = [
 runtime_shaders = []
 screen-capture = ["scap"]
 test-support = [
-    "leak-detection",
     "collections/test-support",
     "rand",
     "util/test-support",

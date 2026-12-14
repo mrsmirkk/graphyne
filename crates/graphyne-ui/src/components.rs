@@ -27,8 +27,11 @@ pub fn island() -> Div {
 
 /// Square icon button used in headers and the title bar.
 pub fn icon_button(id: impl Into<ElementId>, ic: Icon, tint: Hsla) -> Stateful<Div> {
+    // UI tests find (and click) it by its id; nothing in other builds.
+    let id: ElementId = id.into();
     div()
-        .id(id.into())
+        .debug_selector(|| id.to_string())
+        .id(id)
         // Title-bar buttons sit inside the window Drag area: occlude so hit-testing
         // (and the OS caption logic on Windows) targets the button, not the drag region.
         .occlude()
@@ -45,8 +48,11 @@ pub fn icon_button(id: impl Into<ElementId>, ic: Icon, tint: Hsla) -> Stateful<D
 }
 
 pub fn small_icon_button(id: impl Into<ElementId>, ic: Icon, tint: Hsla) -> Stateful<Div> {
+    // UI tests find (and click) it by its id; nothing in other builds.
+    let id: ElementId = id.into();
     div()
-        .id(id.into())
+        .debug_selector(|| id.to_string())
+        .id(id)
         .flex()
         .flex_none()
         .items_center()
@@ -61,8 +67,11 @@ pub fn small_icon_button(id: impl Into<ElementId>, ic: Icon, tint: Hsla) -> Stat
 
 /// Horizontal text tab used in every island header.
 pub fn header_tab(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool, island_focused: bool) -> Stateful<Div> {
+    // UI tests find (and click) it by its id; nothing in other builds.
+    let id: ElementId = id.into();
     let base = div()
-        .id(id.into())
+        .debug_selector(|| id.to_string())
+        .id(id)
         .flex()
         .flex_none()
         .items_center()

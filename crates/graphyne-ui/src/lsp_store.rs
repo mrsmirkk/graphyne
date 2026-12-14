@@ -66,7 +66,9 @@ impl LspStore {
         if self.slots.contains_key(&lang) {
             return;
         }
-        if graphyne_lsp::servers::specs_for(lang).is_empty() {
+        // UI tests start no language servers: they would outlive the test and depend on what
+        // the computer has installed.
+        if cfg!(test) || graphyne_lsp::servers::specs_for(lang).is_empty() {
             self.slots.insert(lang, Slot::NoServer);
             return;
         }
