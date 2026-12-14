@@ -96,7 +96,8 @@ pub fn appimage() -> Option<PathBuf> {
 /// `release` is an installer or a package for the system's package manager: it is run (by
 /// Restart now) rather than put over the folder.
 pub fn is_setup(release: &Release) -> bool {
-    release.zip_name.ends_with(SETUP_SUFFIX) || release.zip_name.ends_with(DEB_SUFFIX)
+    // Any build's installer (x64 or x86): what matters is how the package is used.
+    release.zip_name.ends_with("-setup.exe") || release.zip_name.ends_with(DEB_SUFFIX)
 }
 
 /// The package is one file used as it is (an installer, a `.deb`, an AppImage), not an archive
@@ -589,10 +590,13 @@ mod tests {
     /// copy the zip, from the same release.
     #[test]
     fn an_installed_copy_updates_through_the_installer() {
+        // The installer of this build (x64, or x86 in the 32-bit build).
         let list = LIST.replace(
             r#"{"name":"Graphyne-0.1.0-alpha.19-windows-x64.zip.sha256","browser_download_url":"s19","size":107}"#,
-            r#"{"name":"Graphyne-0.1.0-alpha.19-windows-x64.zip.sha256","browser_download_url":"s19","size":107},
-               {"name":"Graphyne-0.1.0-alpha.19-windows-x64-setup.exe","browser_download_url":"e19","size":19000000,"digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111"}"#,
+            &format!(
+                r#"{{"name":"Graphyne-0.1.0-alpha.19-windows-x64.zip.sha256","browser_download_url":"s19","size":107}},
+               {{"name":"Graphyne-0.1.0-alpha.19{SETUP_SUFFIX}","browser_download_url":"e19","size":19000000,"digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111"}}"#
+            ),
         );
         let setup = newest_for(&list, "0.1.0-alpha.17", SETUP_SUFFIX).unwrap().unwrap();
         assert_eq!((setup.version.as_str(), setup.zip_url.as_str(), setup.size), ("0.1.0-alpha.19", "e19", 19_000_000));
