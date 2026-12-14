@@ -5,7 +5,8 @@
 # up, driven through its main paths and updated through the card
 # (.github/scripts/windows-release-smoke.ps1). A second job does the same with the installer:
 # installs it for the current user, checks what it set up, updates through a newer installer and
-# uninstalls. Screenshots and logs are kept as the run's artifacts.
+# uninstalls. Screenshots and logs are kept as the run's artifacts. The 64-bit (x64) and the
+# 32-bit (x86, experimental) builds are checked apart: the release runs this once for each.
 name: Release check (Windows)
 
 on:
@@ -15,17 +16,25 @@ on:
         description: Release tag (empty to build the package from this branch)
         required: false
         default: ""
+      archs:
+        description: 'Builds, as a JSON list: ["x64", "x86"], ["x64"] or ["x86"]'
+        default: '["x64", "x86"]'
   # The release workflow: the packages it built are this run's artifacts already.
   workflow_call:
     inputs:
       prebuilt:
         type: boolean
         default: false
+      archs:
+        type: string
+        default: '["x64", "x86"]'
 
 jobs:
   package:
     if: inputs.tag == '' && !inputs.prebuilt
     uses: ./.github/workflows/package-windows.yml
+    with:
+      archs: ${{ inputs.archs }}
 
   # The zip, of the 64-bit and the 32-bit build (the runner's 64-bit Windows runs both).
   check:
@@ -37,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, x86]
+        arch: ${{ fromJSON(inputs.archs) }}
     steps:
       - uses: actions/checkout@v7
 
@@ -95,10 +104,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { arch: x64, mode: current user }
-          - { arch: x64, mode: all users }
-          - { arch: x86, mode: current user }
+        arch: ${{ fromJSON(inputs.archs) }}
+        mode: [current user, all users]
+        exclude:
+          - { arch: x86, mode: all users }
     steps:
       - uses: actions/checkout@v7
 
@@ -157,7 +166,7 @@ jobs:
   setup-screens:
     name: Windows installer's wizard (screenshots)
     needs: package
-    if: ${{ !cancelled() && inputs.tag == '' && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
+    if: ${{ !cancelled() && inputs.tag == '' && contains(inputs.archs, 'x64') && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
