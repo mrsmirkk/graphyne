@@ -5,20 +5,23 @@
 //! Every test process gets its own state, config and plugins folders under the system temp
 //! folder, so a test never sees (or changes) the user's session, settings or extensions.
 
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
-use std::time::Duration;
-
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use crate::workspace::Workspace;
 
+mod database;
 mod editing;
 mod files;
 mod git;
+mod run;
 mod search;
+mod settings;
 mod tabs;
 
 /// The state, config and plugins folders of this test process (made once, before any window).
@@ -58,10 +61,63 @@ fn project(files: &[(&str, &str)]) -> PathBuf {
     std::fs::canonicalize(&root).map(crate::strip_verbatim).unwrap_or(root)
 }
 
+/// Graphyne's settings are one `settings.json` and one theme and set of fonts for the whole
+/// process. Tests that change them run [`alone`]; the others share this lock while they run.
+static SETTINGS: RwLock<()> = RwLock::new(());
+
+thread_local! {
+    /// The shared hold of this test thread (kept until the thread ends, or the next test on
+    /// this thread when tests run one at a time).
+    static SHARED: RefCell<Option<RwLockReadGuard<'static, ()>>> = const { RefCell::new(None) };
+    /// This thread's test runs alone (see [`alone`]).
+    static ALONE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Held by a test that changes settings: no other test runs meanwhile. When it ends the
+/// settings go back to the defaults (`settings.json` removed) before the others go on.
+#[must_use]
+struct Alone(Option<RwLockWriteGuard<'static, ()>>);
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        if let Some(path) = settings_file() {
+            std::fs::remove_file(path).ok();
+        }
+        ALONE.with(|a| a.set(false));
+        self.0.take();
+    }
+}
+
+/// This test process's `settings.json`.
+fn settings_file() -> Option<PathBuf> {
+    graphyne_core::session::state_dir().map(|d| d.join("settings.json"))
+}
+
+/// Run this test alone, from a default `settings.json` (call it first, keep it to the end).
+fn alone() -> Alone {
+    isolate();
+    // A shared hold left by an earlier test on this thread would wait for itself.
+    SHARED.with(|s| s.borrow_mut().take());
+    let guard = SETTINGS.write().unwrap_or_else(PoisonError::into_inner);
+    if let Some(path) = settings_file() {
+        std::fs::remove_file(path).ok();
+    }
+    ALONE.with(|a| a.set(true));
+    Alone(Some(guard))
+}
+
 /// What the app sets up before its first window: settings, the keymap, fonts. No plugin host:
 /// its thread would answer at random moments (and there are no plugins to run).
 fn init(cx: &mut TestAppContext) {
     isolate();
+    if !ALONE.with(Cell::get) {
+        SHARED.with(|s| {
+            let mut s = s.borrow_mut();
+            if s.is_none() {
+                *s = Some(SETTINGS.read().unwrap_or_else(PoisonError::into_inner));
+            }
+        });
+    }
     cx.update(|cx| {
         crate::theme::init_fonts(&[]);
         crate::app_settings::init(cx);
@@ -113,4 +169,27 @@ fn open_file(ws: &Entity<Workspace>, cx: &mut VisualTestContext, path: &Path) {
     let path = path.to_path_buf();
     ws.update_in(cx, |ws, window, cx| ws.open_file(path, None, window, cx));
     settle(cx);
+}
+
+/// A right click in the middle of the element with this id (context menus).
+fn right_click(cx: &mut VisualTestContext, id: &'static str) {
+    let bounds = cx.debug_bounds(id).unwrap_or_else(|| panic!("`{id}` isn't on screen"));
+    cx.simulate_mouse_down(bounds.center(), MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(bounds.center(), MouseButton::Right, Modifiers::none());
+    settle(cx);
+}
+
+/// Wait (up to 30 s of real time) for work done on other threads, such as a database
+/// connection's, until `done` says it has arrived.
+fn wait_until(cx: &mut VisualTestContext, what: &str, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "gave up waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+        cx.executor().advance_clock(Duration::from_millis(50));
+    }
 }

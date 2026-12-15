@@ -204,7 +204,8 @@ fn notify(message: String, error: bool, cx: &mut App) {
 pub(crate) fn rebind(cx: &mut App) {
     cx.clear_key_bindings();
     crate::actions::bind_keys(cx);
-    let keys = cx.global::<LuaState>().keys.clone();
+    // No plugin host (UI tests): only the built-in bindings and the user's changes.
+    let keys = cx.try_global::<LuaState>().map(|st| st.keys.clone()).unwrap_or_default();
     let mut bindings = Vec::new();
     let mut invalid = Vec::new();
     for (id, keys, context) in keys {

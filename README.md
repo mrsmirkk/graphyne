@@ -681,8 +681,10 @@ cargo test --workspace         # unit tests of all crates, and the UI tests
 
 The UI tests (`crates/graphyne-ui/src/ui_tests/`) open project windows in GPUI's test platform:
 no screen and no GPU, keys and clicks through the real keymap and views, then they check the
-views and the files on disk. They start no language servers, shells or plugins, and keep their
-state in the system temp folder.
+views and the files on disk: editing, files and tabs, search and replace, Git commits, Settings,
+an SQLite console and a run configuration. They start no language servers or plugins (and a
+shell only where a test runs one), keep their state in the system temp folder, and the tests that
+change settings run one at a time.
 
 > If the build of LuaJIT fails with *"'minilua' is not recognized"*, your environment sets
 > `NoDefaultCurrentDirectoryInExePath` (some shells and tools do). Remove it for the build:

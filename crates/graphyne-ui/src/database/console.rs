@@ -130,6 +130,15 @@ impl DbConsole {
     }
 
     /// Run (▷ in the title bar, Shift+F10) while this console is the active tab.
+    /// After a run (UI tests): the rows shown, as text, and the status line. `None` before
+    /// the first run and while one runs.
+    #[cfg(test)]
+    pub(crate) fn finished(&self, cx: &App) -> Option<(Vec<Vec<String>>, String)> {
+        let status = self.status.as_ref().filter(|_| !self.busy)?.0.to_string();
+        let rows = self.grid.read(cx).rows().iter().map(|r| r.iter().map(|v| v.to_text()).collect()).collect();
+        Some((rows, status))
+    }
+
     pub fn run_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run(&RunStatement, window, cx);
     }

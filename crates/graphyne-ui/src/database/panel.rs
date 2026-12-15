@@ -395,6 +395,7 @@ impl DatabasePanel {
         let (target, position) = self.menu.as_ref()?;
         let item = |id: &'static str, label: &'static str, ic: Icon| {
             div()
+                .debug_selector(|| id.to_string())
                 .id(id)
                 .flex()
                 .items_center()
@@ -668,6 +669,7 @@ impl Render for DatabasePanel {
                     // Notes (errors) can be longer than the panel is wide.
                     let note_tip = matches!(row.kind, RowKind::Note { .. }).then(|| row.name.clone());
                     div()
+                        .debug_selector(|| format!("db-row-{}", row.name))
                         .id(ix)
                         .flex()
                         .items_center()
