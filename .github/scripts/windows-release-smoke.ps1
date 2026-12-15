@@ -323,8 +323,12 @@ if (Alive $p "Project window") {
 
     # Closing the window (in the editor Ctrl+Q is documentation): the session is saved.
     Keys "{ESC}" 500
-    Keys "%{F4}" 4000
-    Report "Quit (Alt+F4)" $p.HasExited "exit code $(if ($p.HasExited) { $p.ExitCode } else { 'still running' })"
+    # Saving the session and ending the terminals can take a few seconds (a debug build on a
+    # busy runner): up to 20 s, and how long it took.
+    Keys "%{F4}" 0
+    $quit = [Diagnostics.Stopwatch]::StartNew()
+    $null = $p.WaitForExit(20000)
+    Report "Quit (Alt+F4)" $p.HasExited "exit code $(if ($p.HasExited) { $p.ExitCode } else { 'still running' }) after $([int]$quit.Elapsed.TotalSeconds) s"
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 }
 Start-Sleep -Seconds 1
