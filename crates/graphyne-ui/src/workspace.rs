@@ -711,6 +711,18 @@ impl Workspace {
         self.panes.iter().flat_map(|p| p.read(cx).editors().cloned().collect::<Vec<_>>()).collect()
     }
 
+    /// The focused half's SQL console, if that tab is one (UI tests).
+    #[cfg(test)]
+    pub(crate) fn active_db_console(&self, cx: &App) -> Option<Entity<crate::database::DbConsole>> {
+        self.pane().read(cx).active_db_console()
+    }
+
+    /// The terminal panel (UI tests).
+    #[cfg(test)]
+    pub(crate) fn terminal_panel(&self) -> Entity<TerminalPanel> {
+        self.terminal.clone()
+    }
+
     /// The notifications shown, newest first (UI tests).
     #[cfg(test)]
     pub(crate) fn notification_texts(&self) -> Vec<String> {

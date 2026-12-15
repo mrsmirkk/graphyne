@@ -632,8 +632,10 @@ fn small_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::D
 }
 
 fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, selected: bool) -> gpui::Stateful<gpui::Div> {
+    let id: gpui::ElementId = id.into();
     div()
-        .id(id.into())
+        .debug_selector(|| id.to_string())
+        .id(id)
         .flex()
         .items_center()
         .h(px(28.))
@@ -649,6 +651,7 @@ fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, selected
 
 fn toggle(id: &'static str, on: bool, change: impl Fn(&mut Settings, bool) + 'static) -> AnyElement {
     div()
+        .debug_selector(|| id.to_string())
         .id(id)
         .flex()
         .items_center()
@@ -669,6 +672,7 @@ fn stepper(id: &'static str, value: String, enabled: bool, step: impl Fn(&mut Se
     let button = |sub: &'static str, label: &'static str, delta: f32| {
         let step = step.clone();
         div()
+            .debug_selector(|| format!("{id}-{sub}"))
             .id(SharedString::from(format!("{id}-{sub}")))
             .flex()
             .items_center()

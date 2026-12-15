@@ -285,6 +285,15 @@ impl EditorPane {
         }
     }
 
+    /// The active tab's SQL console (UI tests).
+    #[cfg(test)]
+    pub(crate) fn active_db_console(&self) -> Option<Entity<crate::database::DbConsole>> {
+        match self.items.get(self.active)? {
+            PaneItem::DbConsole(c) => Some(c.clone()),
+            _ => None,
+        }
+    }
+
     pub fn active_editor(&self) -> Option<Entity<Editor>> {
         match self.items.get(self.active) {
             Some(PaneItem::Editor(e)) => Some(e.clone()),

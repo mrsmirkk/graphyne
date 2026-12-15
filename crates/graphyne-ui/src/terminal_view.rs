@@ -725,6 +725,22 @@ impl TerminalPanel {
         self.add_tab_with(title.to_string().into(), true, cwd, Some((program.clone(), rest.to_vec())), env, cx);
     }
 
+    /// The active tab's title and the text on its screen (UI tests).
+    #[cfg(test)]
+    pub(crate) fn active_text(&self, cx: &App) -> Option<(String, String)> {
+        let tab = self.tabs.get(self.active)?;
+        let state = tab.view.read(cx).state.clone()?;
+        Some((tab.title.to_string(), state.snapshot().row_text.join("\n")))
+    }
+
+    /// Every tab's process ended (UI tests: no shell outlives its test).
+    #[cfg(test)]
+    pub(crate) fn close_all(&mut self, cx: &mut Context<Self>) {
+        while !self.tabs.is_empty() {
+            self.close_tab(0, cx);
+        }
+    }
+
     pub fn close_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix < self.tabs.len() {
             let tab = self.tabs.remove(ix);
