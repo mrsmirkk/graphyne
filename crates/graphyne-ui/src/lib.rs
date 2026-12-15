@@ -138,6 +138,7 @@ pub fn run() {
             set_app_menu(cx);
         }
         cx.on_action(|_: &actions::CheckForUpdates, cx| updater::check_now(cx));
+        on_help_actions(cx);
         updater::init(cx);
         gallery::init(cx);
         let plugins_dir = lua_bridge::snapshot(cx).plugins_dir;
@@ -225,6 +226,11 @@ pub(crate) fn project_closed(state: ProjectState, cx: &mut App) {
     }
 }
 
+/// Actions that need no window: from the ☰ menu, Search Everywhere and macOS's app menu.
+pub(crate) fn on_help_actions(cx: &mut App) {
+    cx.on_action(|_: &actions::ReportProblem, cx| cx.open_url(&graphyne_core::update::problem_report_url()));
+}
+
 /// macOS's application menu (the one named after the app): Settings, Services, hiding, Quit.
 /// Everything else is in the window's own menus, as on Windows and Linux.
 fn set_app_menu(cx: &mut App) {
@@ -237,6 +243,7 @@ fn set_app_menu(cx: &mut App) {
         items: vec![
             MenuItem::action("Settings…", actions::OpenSettings),
             MenuItem::action("Check for Updates…", actions::CheckForUpdates),
+            MenuItem::action("Report a Problem…", actions::ReportProblem),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),

@@ -26,6 +26,7 @@ actions!(
         HideOtherApps,
         ShowAllApps,
         CheckForUpdates,
+        ReportProblem,
         GitFileHistory,
         GitLinesHistory,
         NextTab,

@@ -1,0 +1,16 @@
+name: Idea or request
+description: Something Graphyne could do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you'd like
+      description: What you want to do, and how you'd expect Graphyne to help.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: How you do it now
+      description: A workaround, or how another editor does it, if you know.

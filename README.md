@@ -42,6 +42,7 @@ single portable `.exe`.
 - [Building from source](#building-from-source)
 - [Project layout](#project-layout)
 - [Code signing](#code-signing)
+- [Reporting problems](#reporting-problems)
 - [Privacy](#privacy)
 - [License](#license)
 
@@ -769,6 +770,13 @@ checked and published by the [Release workflow](.github/workflows/release.yml) o
 runners, never on a developer's machine, and the release page lists each file's SHA-256 (GitHub
 shows the same digest next to each file).
 
+## Reporting problems
+
+**Report a Problem…** in the ☰ menu (or Search Everywhere) opens a new
+[GitHub issue](https://github.com/mrsmirkk/graphyne/issues/new/choose) in your browser with
+Graphyne's version and your system already filled in; nothing is sent until you submit it there.
+Ideas and requests are welcome the same way.
+
 ## Privacy
 
 Graphyne collects no data about you or your use of it: there is no telemetry, no account and no
@@ -783,6 +791,7 @@ analytics. It only goes online for these, and sends nothing but the request itse
   through winget, for the languages you tick.
 - **Extensions:** the Plugins page reads the extension catalog from GitHub when you open it, and
   downloads an extension when you install one.
+- **Report a Problem:** opens a GitHub page in your browser; Graphyne itself sends nothing.
 - **Your own work:** Git remotes, databases, schemas for TOML and JSON files
   (`json.schemastore.org`) and whatever your programs, terminals and extensions do.
 

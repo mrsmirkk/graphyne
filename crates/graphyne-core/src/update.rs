@@ -30,6 +30,27 @@ pub struct Release {
     pub sha256_url: Option<String>,
 }
 
+/// A new bug report on GitHub with this copy's version and system filled in (nothing else:
+/// no paths, no names). The fields are those of `.github/ISSUE_TEMPLATE/bug_report.yml`.
+pub fn problem_report_url() -> String {
+    let system = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+    format!(
+        "https://github.com/{REPO}/issues/new?template=bug_report.yml&version={}&system={}",
+        query_value(&current_version()),
+        query_value(&system)
+    )
+}
+
+/// `text` as a URL query value: letters, digits and `-._~` as they are, the rest as `%XX`.
+fn query_value(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 /// The running version (`GRAPHYNE_UPDATE_CURRENT` pretends another one, for tests).
 pub fn current_version() -> String {
     std::env::var("GRAPHYNE_UPDATE_CURRENT").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
@@ -547,6 +568,16 @@ pub fn clean_up(app_dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_problem_report_carries_the_version_and_system() {
+        assert_eq!(query_value("0.1.0-beta.3"), "0.1.0-beta.3");
+        assert_eq!(query_value("windows x86_64"), "windows%20x86_64");
+        assert_eq!(query_value("a&b=c#ü"), "a%26b%3Dc%23%C3%BC");
+        let url = problem_report_url();
+        assert!(url.starts_with("https://github.com/mrsmirkk/graphyne/issues/new?template=bug_report.yml&version="), "{url}");
+        assert!(url.ends_with(&format!("&system={}%20{}", std::env::consts::OS, std::env::consts::ARCH)), "{url}");
+    }
 
     const LIST: &str = r#"[
       {"tag_name":"v0.1.0-alpha.20","draft":true,"html_url":"d","assets":[{"name":"Graphyne-0.1.0-alpha.20-windows-x64.zip","browser_download_url":"z20","size":1,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},

@@ -3078,6 +3078,7 @@ impl Workspace {
             IdeAction::GitFileHistory => self.git_file_history(&crate::actions::GitFileHistory, window, cx),
             IdeAction::GitLinesHistory => self.git_lines_history(&crate::actions::GitLinesHistory, window, cx),
             IdeAction::CheckForUpdates => crate::updater::check_now(cx),
+            IdeAction::ReportProblem => cx.open_url(&graphyne_core::update::problem_report_url()),
             IdeAction::GitBlame => {
                 if let Some(editor) = self.pane().read(cx).active_editor() {
                     editor.update(cx, |e, cx| e.toggle_blame(cx));
@@ -4169,6 +4170,7 @@ impl Workspace {
         let key = |id: &str| crate::keymap::shortcut(id, cx).map(SharedString::from);
         let item = |id: &'static str, label: SharedString, detail: Option<SharedString>, shortcut: Option<SharedString>| {
             div()
+                .debug_selector(|| id.to_string())
                 .id(id)
                 .flex()
                 .items_center()
@@ -4260,6 +4262,7 @@ impl Workspace {
                     .child(action("file-history", "Local History…", None, true, if has_editor { Box::new(LocalHistory) as Box<dyn gpui::Action> } else { Box::new(LocalHistoryProject) }))
                     .child(separator())
                     .child(action("file-updates", "Check for Updates…", None, true, Box::new(crate::actions::CheckForUpdates)))
+                    .child(action("file-report", "Report a Problem…", None, true, Box::new(crate::actions::ReportProblem)))
                     .child(action("file-settings", "Settings…", key("settings"), true, Box::new(OpenSettings)))
                     .child(action("file-exit", if cfg!(target_os = "macos") { "Quit Graphyne" } else { "Exit" }, key("exit"), true, Box::new(Quit)))
             }

@@ -19,6 +19,7 @@ mod database;
 mod editing;
 mod files;
 mod git;
+mod menu;
 mod run;
 mod search;
 mod settings;
@@ -122,6 +123,7 @@ fn init(cx: &mut TestAppContext) {
         crate::theme::init_fonts(&[]);
         crate::app_settings::init(cx);
         crate::actions::bind_keys(cx);
+        crate::on_help_actions(cx);
     });
 }
 
