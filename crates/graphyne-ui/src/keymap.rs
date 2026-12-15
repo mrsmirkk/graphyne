@@ -48,6 +48,7 @@ pub static COMMANDS: &[Command] = &[
     cmd!("settings", "Settings", "General", "Workspace", ["mod-,"], actions::OpenSettings),
     cmd!("exit", "Exit", "General", "Workspace", ["mod-q"], actions::Quit),
     cmd!("check_for_updates", "Check for Updates", "General", "Workspace", [], actions::CheckForUpdates),
+    cmd!("report_problem", "Report a Problem", "General", "Workspace", [], actions::ReportProblem),
     cmd!("new_file", "New File", "Files and tabs", "Workspace", ["alt-insert"], actions::NewFile),
     cmd!("new_folder", "New Folder", "Files and tabs", "Workspace", [], actions::NewFolder),
     cmd!("open_file", "Open File", "Files and tabs", "Workspace", ["mod-o"], actions::OpenFile),

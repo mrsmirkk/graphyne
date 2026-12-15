@@ -1,0 +1,46 @@
+name: Bug report
+description: Something in Graphyne doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. **Report a Problem…** in Graphyne's ☰ menu fills in the version and system for you.
+        Please leave out anything private (paths with your name, passwords, code you can't share).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest way to make it happen again, if you know one.
+      placeholder: |
+        1. Open a folder with a Python file
+        2. Press Shift+F10
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: Graphyne version
+      description: ☰ → Check for Updates shows it too.
+      placeholder: 0.1.0-beta.3
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Operating system and processor, plus which package you installed (installer, zip, .deb, AppImage, .dmg).
+      placeholder: windows x86_64, installer
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots, the language or extension involved, error text.
