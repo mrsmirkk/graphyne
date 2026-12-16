@@ -21,23 +21,23 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-#[gpui::test]
-fn an_edit_is_committed_from_the_git_tab(cx: &mut TestAppContext) {
+/// A repository with one commit, its author set (only in this repository's config).
+fn repo() -> std::path::PathBuf {
     let root = project(&[("app.py", "print('hi')\n")]);
     git(&root, &["init", "-q"]);
     git(&root, &["add", "."]);
     git(&root, &["commit", "-q", "-m", "First"]);
-    // The commit made by Graphyne needs an author too: only this repository's config.
     git(&root, &["config", "user.name", "Graphyne Test"]);
     git(&root, &["config", "user.email", "test@example.invalid"]);
+    root
+}
 
-    let (ws, cx) = open_project(cx, root.clone());
-    open_file(&ws, cx, &root.join("app.py"));
+/// Edit app.py (left unsaved), then Git: Commit Changes and type `message` in its field.
+fn edit_and_write_message(ws: &gpui::Entity<crate::workspace::Workspace>, cx: &mut gpui::VisualTestContext, root: &std::path::Path, message: &str) {
+    open_file(ws, cx, &root.join("app.py"));
     cx.simulate_keystrokes(&keys("mod-end"));
     cx.simulate_input("print('bye')\n");
     settle(cx);
-
-    // Unsaved: the commit saves it first.
     click(cx, "left-Git");
     cx.simulate_keystrokes(&keys("mod-k"));
     settle(cx);
@@ -45,10 +45,31 @@ fn an_edit_is_committed_from_the_git_tab(cx: &mut TestAppContext) {
     settle(cx);
     cx.simulate_keystrokes("enter");
     settle(cx);
-    cx.simulate_input("Say bye");
-    click(cx, "commit");
+    cx.simulate_input(message);
+}
 
-    assert_eq!(git(&root, &["log", "-1", "--format=%s"]).trim(), "Say bye");
-    assert_eq!(git(&root, &["show", "HEAD:app.py"]), "print('hi')\nprint('bye')\n");
-    assert_eq!(git(&root, &["status", "--porcelain"]), "", "nothing left to commit");
+fn assert_committed(root: &std::path::Path, message: &str) {
+    assert_eq!(git(root, &["log", "-1", "--format=%s"]).trim(), message);
+    // Unsaved before: the commit saved it first.
+    assert_eq!(git(root, &["show", "HEAD:app.py"]), "print('hi')\nprint('bye')\n");
+    assert_eq!(git(root, &["status", "--porcelain"]), "", "nothing left to commit");
+}
+
+#[gpui::test]
+fn an_edit_is_committed_from_the_git_tab(cx: &mut TestAppContext) {
+    let root = repo();
+    let (ws, cx) = open_project(cx, root.clone());
+    edit_and_write_message(&ws, cx, &root, "Say bye");
+    click(cx, "commit");
+    assert_committed(&root, "Say bye");
+}
+
+#[gpui::test]
+fn ctrl_enter_in_the_message_commits(cx: &mut TestAppContext) {
+    let root = repo();
+    let (ws, cx) = open_project(cx, root.clone());
+    edit_and_write_message(&ws, cx, &root, "From the keyboard");
+    cx.simulate_keystrokes(&keys("mod-enter"));
+    settle(cx);
+    assert_committed(&root, "From the keyboard");
 }

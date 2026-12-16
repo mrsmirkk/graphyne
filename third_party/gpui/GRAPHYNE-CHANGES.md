@@ -103,5 +103,13 @@ from `Cargo.toml`. Everything else is unchanged except:
   no longer turns on `leak-detection`, and the test dispatcher records the waiting future's
   backtrace with `std::backtrace` instead.
 
+- `src/platform/linux/platform.rs` — under WSL (`WSL_DISTRO_NAME`, or WSL interop) web links
+  go to Windows' own browser (`wslview`, else `explorer.exe`): the distribution has no browser
+  as a rule, and the portal's "Open With…" chooser finds none.
+
+- `src/platform/linux/wayland/client.rs` — a keyboard `Modifiers` or `Key` event before the
+  keymap (seen with a virtual keyboard joining the seat) unwrapped the missing keymap and
+  panicked; the event is now skipped.
+
 To update gpui: copy the new release over this folder (minus `examples/`, `docs/`), drop the
 `[[example]]` tables again and re-apply the changes above.

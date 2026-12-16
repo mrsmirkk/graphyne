@@ -593,6 +593,11 @@ impl<P: LinuxClient + 'static> Platform for P {
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
+/// Linux under the Windows Subsystem for Linux (Graphyne).
+fn running_in_wsl() -> bool {
+    std::env::var_os("WSL_DISTRO_NAME").is_some() || std::path::Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists()
+}
+
 pub(super) fn open_uri_internal(
     executor: BackgroundExecutor,
     uri: &str,
@@ -601,6 +606,17 @@ pub(super) fn open_uri_internal(
     if let Some(uri) = ashpd::url::Url::parse(uri).log_err() {
         executor
             .spawn(async move {
+                // Graphyne: under WSL the distribution has no browser as a rule, and the
+                // portal's chooser finds none; Windows' own browser opens web links.
+                if matches!(uri.scheme(), "http" | "https") && running_in_wsl() {
+                    for program in ["wslview", "explorer.exe", "/mnt/c/Windows/explorer.exe"] {
+                        if let Ok(mut child) = smol::process::Command::new(program).arg(uri.as_str()).spawn() {
+                            // explorer.exe exits with 1 even when the page opened.
+                            child.status().await.ok();
+                            return;
+                        }
+                    }
+                }
                 match ashpd::desktop::open_uri::OpenFileRequest::default()
                     .activation_token(activation_token.clone().map(ashpd::ActivationToken::from))
                     .send_uri(&uri)
