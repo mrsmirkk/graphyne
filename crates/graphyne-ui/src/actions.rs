@@ -219,6 +219,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(&m("mod-c"), input::Copy, ti),
         KeyBinding::new(&m("mod-x"), input::Cut, ti),
         KeyBinding::new("enter", input::Enter, ti),
+        // As in JetBrains IDEs (Commit from the message field): Ctrl+Enter / Cmd+Enter too.
+        KeyBinding::new(&m("mod-enter"), input::Enter, ti),
         KeyBinding::new("escape", input::Escape, ti),
         KeyBinding::new("up", input::Up, ti),
         KeyBinding::new("down", input::Down, ti),

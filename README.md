@@ -710,16 +710,18 @@ cargo build --release          # → target/release/graphyne
 ```
 
 Graphyne draws with Vulkan: the graphics driver must provide it (Mesa's `mesa-vulkan-drivers`
-does for Intel and AMD; also software rendering, slowly), and the package needs `libxkbcommon-x11`
-(already there on GNOME and KDE desktops; `libxkbcommon-x11-0` on a minimal Ubuntu or Debian and
-in WSL), and `curl` for updates and the tools Graphyne downloads (not always on Ubuntu Desktop).
+does for Intel and AMD; also software rendering, slowly), `libxkbcommon-x11` (the `.deb` brings
+it; for the AppImage or the tar.gz on a minimal Ubuntu or Debian, `libxkbcommon-x11-0`), and `curl`
+for updates and the tools Graphyne downloads (not always on Ubuntu Desktop).
 On Linux it keeps its data in `~/.local/share/graphyne` and extensions' settings in `~/.config/graphyne`; passwords go to the
 desktop's Secret Service (GNOME Keyring, KWallet). `packaging/package-linux.sh` writes
 `dist/Graphyne-<version>-linux-x64.tar.gz`, and with `dpkg-dev` and
 [appimagetool](https://github.com/AppImage/appimagetool) also the `.deb` and the `.AppImage`;
 `install-desktop-entry.sh` inside the tar.gz adds Graphyne to the application menu. The *Linux
-package* workflow in Actions builds all three on Ubuntu 22.04 (glibc 2.35 or newer). It also runs under WSLg on Windows 11 (checked on Ubuntu 24.04 with
-`mesa-vulkan-drivers`, `libxkbcommon-x11-0`, `gnome-keyring` and `xdg-desktop-portal-gtk`).
+package* workflow in Actions builds all three on Ubuntu 22.04 (glibc 2.35 or newer). It also runs under WSLg on Windows 11:
+the `.deb` on Ubuntu 24.04 (with `mesa-vulkan-drivers`, `gnome-keyring` and
+`xdg-desktop-portal-gtk`) was checked with editing, Git, run, the terminal and the Python debugger.
+In WSL, links (Report a Problem, release pages) open in Windows' browser.
 
 **Prerequisites (macOS, preview):** Rust 1.88 or newer and Xcode (GPUI compiles its Metal
 shaders with it; on Xcode 26 also `xcodebuild -downloadComponent MetalToolchain`).
