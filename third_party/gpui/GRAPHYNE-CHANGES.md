@@ -105,7 +105,9 @@ from `Cargo.toml`. Everything else is unchanged except:
 
 - `src/platform/linux/platform.rs` — under WSL (`WSL_DISTRO_NAME`, or WSL interop) web links
   go to Windows' own browser (`wslview`, else `explorer.exe`): the distribution has no browser
-  as a rule, and the portal's "Open With…" chooser finds none.
+  as a rule, and the portal's "Open With…" chooser finds none. Revealing a file or folder
+  likewise opens Windows' File Explorer (the path through `wslpath -w`), where the portal found
+  no file manager ("No Apps available").
 
 - `src/platform/linux/wayland/client.rs` — a keyboard `Modifiers` or `Key` event before the
   keymap (seen with a virtual keyboard joining the seat) unwrapped the missing keymap and

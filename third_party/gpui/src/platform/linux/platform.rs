@@ -593,6 +593,26 @@ impl<P: LinuxClient + 'static> Platform for P {
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
+/// Show `path` in Windows' File Explorer (Graphyne): a folder opened, a file selected in its folder.
+async fn reveal_in_windows_explorer(path: &Path) -> bool {
+    let Ok(out) = smol::process::Command::new("wslpath").arg("-w").arg(path).output().await else {
+        return false;
+    };
+    let windows_path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || windows_path.is_empty() {
+        return false;
+    }
+    let arg = if path.is_dir() { windows_path } else { format!("/select,{windows_path}") };
+    for program in ["explorer.exe", "/mnt/c/Windows/explorer.exe"] {
+        if let Ok(mut child) = smol::process::Command::new(program).arg(&arg).spawn() {
+            // explorer.exe exits with 1 even when the window opened.
+            child.status().await.ok();
+            return true;
+        }
+    }
+    false
+}
+
 /// Linux under the Windows Subsystem for Linux (Graphyne).
 fn running_in_wsl() -> bool {
     std::env::var_os("WSL_DISTRO_NAME").is_some() || std::path::Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists()
@@ -654,6 +674,11 @@ pub(super) fn reveal_path_internal(
 ) {
     executor
         .spawn(async move {
+            // Graphyne: under WSL the portal finds no file manager ("No Apps available");
+            // Windows' File Explorer shows the file, also inside the Linux file system.
+            if running_in_wsl() && reveal_in_windows_explorer(&path).await {
+                return;
+            }
             if let Some(dir) = File::open(path.clone()).log_err() {
                 match ashpd::desktop::open_uri::OpenDirectoryRequest::default()
                     .activation_token(activation_token.map(ashpd::ActivationToken::from))
