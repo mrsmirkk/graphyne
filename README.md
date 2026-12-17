@@ -7,7 +7,7 @@ tool and LuaJIT extensions built in.**
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
-![Linux: preview](https://img.shields.io/badge/Linux%20x64-preview-FCC624)
+![Linux: beta](https://img.shields.io/badge/Linux%20x64-beta-FCC624)
 ![macOS: preview](https://img.shields.io/badge/macOS-preview-999999)
 ![Status: beta](https://img.shields.io/badge/status-beta-orange)
 [![Latest release](https://img.shields.io/github/v/release/mrsmirkk/graphyne?include_prereleases&label=release)](https://github.com/mrsmirkk/graphyne/releases)
@@ -23,11 +23,13 @@ framework behind the Zed editor — with an "islands" layout inspired by JetBrai
 pixel is drawn on the GPU, every language feature runs off the UI thread, and the whole IDE is a
 single portable `.exe`.
 
-> **Early alpha.** Graphyne is usable for everyday editing, running and debugging, but it is
-> young: it is developed and tested on Windows 10/11, and some planned features are missing
-> (see [Roadmap](#roadmap)). **Linux (x64) and macOS (Apple Silicon and Intel) builds are
-> previews**: CI builds them, runs the tests, debugs a program in every language and starts the
-> IDE on a screen, but they haven't been used on a real Linux desktop or Mac yet.
+> **Beta.** Graphyne is usable for everyday editing, running and debugging, but it is young:
+> some planned features are missing (see [Roadmap](#roadmap)). It is developed and tested on
+> Windows 10/11. **Linux (x64)** is a beta too: besides CI, it has been used by hand on Ubuntu
+> 24.04 (Wayland, under WSL) — editing, Git, run, the terminal, the debugger, the mouse and the
+> file chooser. **macOS (Apple Silicon and Intel) builds are previews**: CI builds them, runs the
+> tests, debugs a program in every language and starts the IDE on a screen, but they haven't
+> been used on a real Mac yet.
 > Bug reports and ideas are very welcome.
 
 ## Contents
@@ -480,7 +482,7 @@ single portable `.exe`.
 
 Planned, roughly in this order:
 
-- [ ] **Linux**: try the preview build on real desktops (GNOME and KDE, Wayland and X11).
+- [ ] **Linux**: try it on more desktops (GNOME and KDE, X11); so far Ubuntu 24.04 on Wayland under WSL.
 - [ ] **macOS**: try the preview build on a real Mac.
 
 Have an idea? Open an issue.
@@ -544,7 +546,7 @@ passwords in the Keychain. Updates work as on Windows: **Update** swaps the whol
 `Graphyne.app` for the new one (Graphyne must be able to write where the app is, e.g.
 Applications). macOS 11 or newer.
 
-**Linux (preview, x64, glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36 and later):**
+**Linux (beta, x64, glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36 and later):**
 - **Ubuntu, Debian, Mint:** `Graphyne-<version>-linux-x64.deb` — open it with the software
   installer or run `sudo apt install ./Graphyne-<version>-linux-x64.deb`. apt brings the libraries
   it needs; Graphyne goes to `/opt/graphyne`, the application menu and PATH (`graphyne <folder>`).
@@ -700,7 +702,7 @@ builds the release, compiles the example extensions' grammars, and writes
 The C runtime is linked statically (`.cargo/config.toml`), so the executable runs without the
 Visual C++ Redistributable.
 
-**Prerequisites (Linux, preview):** Rust 1.88 or newer, a C compiler and the development files
+**Prerequisites (Linux):** Rust 1.88 or newer, a C compiler and the development files
 GPUI and the database drivers link against. On Debian / Ubuntu:
 
 ```bash
