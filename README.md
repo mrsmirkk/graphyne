@@ -443,7 +443,7 @@ single portable `.exe`.
 
 ### Navigation and workspace
 - **File operations in the project tree**: right-click for New File, New Folder, Rename, Delete,
-  Copy Path / Copy Relative Path and Reveal in File Explorer. Names are typed right in the tree
+  Copy Path / Copy Relative Path and Reveal in File Explorer (Finder on macOS, the file manager on Linux). Names are typed right in the tree
   (`src/utils/io.py` creates the folders too), `F2` renames, `Delete` moves to the **Recycle Bin**
   after a confirmation, and open tabs follow renamed files and folders. A single click previews a
   file and keeps the keyboard in the tree; a double click moves it to the editor.
@@ -720,8 +720,9 @@ desktop's Secret Service (GNOME Keyring, KWallet). `packaging/package-linux.sh` 
 `install-desktop-entry.sh` inside the tar.gz adds Graphyne to the application menu. The *Linux
 package* workflow in Actions builds all three on Ubuntu 22.04 (glibc 2.35 or newer). It also runs under WSLg on Windows 11:
 the `.deb` on Ubuntu 24.04 (with `mesa-vulkan-drivers`, `gnome-keyring` and
-`xdg-desktop-portal-gtk`) was checked with editing, Git, run, the terminal and the Python debugger.
-In WSL, links (Report a Problem, release pages) open in Windows' browser.
+`xdg-desktop-portal-gtk`) was checked with editing, Git, run, the terminal, the Python debugger,
+the mouse and the file chooser. In WSL, links (Report a Problem, release pages) open in Windows'
+browser and Reveal in File Manager in Windows' File Explorer.
 
 **Prerequisites (macOS, preview):** Rust 1.88 or newer and Xcode (GPUI compiles its Metal
 shaders with it; on Xcode 26 also `xcodebuild -downloadComponent MetalToolchain`).

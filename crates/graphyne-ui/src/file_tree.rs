@@ -114,6 +114,15 @@ impl Render for DragPreview {
     }
 }
 
+/// The menu item that shows a file in the system's file manager, named as each system names it.
+pub const REVEAL_LABEL: &str = if cfg!(windows) {
+    "Reveal in File Explorer"
+} else if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else {
+    "Reveal in File Manager"
+};
+
 pub struct FileTree {
     focus_handle: FocusHandle,
     root: PathBuf,
@@ -869,7 +878,7 @@ impl FileTree {
                     cx.notify();
                 })))
             })
-            .child(item("tree-reveal", "Reveal in File Explorer", None, Icon::FolderOpen).on_click(cx.listener(move |this, _, _, cx| {
+            .child(item("tree-reveal", REVEAL_LABEL, None, Icon::FolderOpen).on_click(cx.listener(move |this, _, _, cx| {
                 cx.reveal_path(&path);
                 this.menu = None;
                 cx.notify();

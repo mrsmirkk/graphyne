@@ -472,7 +472,7 @@ impl DatabasePanel {
                 if let Some(file) = file {
                     let (reveal, copy) = (file.clone(), file);
                     menu = menu
-                        .child(item("db-reveal", "Reveal in File Explorer", Icon::FolderOpen).on_click(cx.listener(move |this, _, _, cx| {
+                        .child(item("db-reveal", crate::file_tree::REVEAL_LABEL, Icon::FolderOpen).on_click(cx.listener(move |this, _, _, cx| {
                             close(this, cx);
                             cx.reveal_path(&reveal);
                         })))
