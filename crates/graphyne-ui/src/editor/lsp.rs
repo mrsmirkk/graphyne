@@ -707,7 +707,8 @@ impl Editor {
     }
 
     pub(super) fn on_hover_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.lsp.hover_popup_hovered {
+        // The editor's menu is open: no hover popup under it.
+        if self.lsp.hover_popup_hovered || self.context_menu.is_some() {
             return;
         }
         let hit = self.char_under_mouse(position);
@@ -1028,7 +1029,8 @@ impl Editor {
     // ------------------------------------------------------------------ popups
 
     pub(super) fn render_hover(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let hover = self.lsp.hover.as_ref()?;
+        // A hover that arrives while the editor's menu is open waits until it closes.
+        let hover = self.lsp.hover.as_ref().filter(|_| self.context_menu.is_none())?;
         let blocks = hover.blocks.clone();
         let diags = hover.diags.clone();
         Some(deferred(
