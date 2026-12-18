@@ -248,6 +248,8 @@ pub struct Editor {
     test_runner: Option<Entity<crate::test_runner::TestRunner>>,
     /// Right click on ▶: Run / Debug for that test, at the mouse.
     test_menu: Option<(TestItem, Point<Pixels>)>,
+    /// Right-click in the text: the editor's menu, where it opened.
+    context_menu: Option<Point<Pixels>>,
     _tests_sub: Option<gpui::Subscription>,
 }
 
@@ -329,6 +331,7 @@ impl Editor {
             http_unknown: Arc::new(Vec::new()),
             test_runner: None,
             test_menu: None,
+            context_menu: None,
             _tests_sub: None,
         };
         editor.lsp_init(cx);
@@ -1103,7 +1106,7 @@ impl Editor {
     }
     fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         let lsp_popup = self.lsp.actions.take().is_some() | self.lsp.hover.take().is_some() | self.lsp.signature.take().is_some();
-        if self.completion.take().is_some() | self.diff_popup.take().is_some() | self.bp_edit.take().is_some() | self.test_menu.take().is_some() | lsp_popup {
+        if self.completion.take().is_some() | self.diff_popup.take().is_some() | self.bp_edit.take().is_some() | self.test_menu.take().is_some() | self.context_menu.take().is_some() | lsp_popup {
             cx.notify();
             return;
         }
@@ -1540,6 +1543,28 @@ impl Editor {
             }
             return;
         }
+        // In the text: the caret goes where the click was (unless it is in the selection), and
+        // the editor's menu opens there.
+        if event.position.x >= layout.bounds.left() + layout.gutter_width {
+            cx.stop_propagation();
+            window.focus(&self.focus_handle);
+            self.completion = None;
+            self.test_menu = None;
+            self.diff_popup = None;
+            self.lsp.hover = None;
+            self.lsp.actions = None;
+            if let Some(pos) = self.hit_test(event.position) {
+                let in_selection = !self.sel.is_empty() && self.sel.range().contains(&pos);
+                if !in_selection {
+                    self.carets.clear();
+                    self.sel = Selection::caret(pos);
+                    self.goal_col = None;
+                }
+            }
+            self.context_menu = Some(event.position);
+            cx.notify();
+            return;
+        }
         if event.position.x >= layout.bounds.left() + layout.gutter_width - px(16. + FOLD_W) || event.position.x < layout.bounds.left() + layout.blame_width + layout.test_width {
             return;
         }
@@ -1623,6 +1648,103 @@ impl Editor {
     }
 
     /// Right click on ▶: Run / Debug the test.
+    /// Whether the editor's menu is open (UI tests).
+    #[cfg(test)]
+    pub(crate) fn context_menu_open(&self) -> bool {
+        self.context_menu.is_some()
+    }
+
+    /// A point in the text near the start of line `row` (UI tests: where to click).
+    #[cfg(test)]
+    pub(crate) fn line_start_point(&self, row: usize) -> Option<Point<Pixels>> {
+        let layout = self.layout.as_ref()?;
+        let y = layout.rows.iter().find_map(|r| match &r.kind {
+            RowKind::Line { row: line, .. } if *line == row => Some(r.y),
+            _ => None,
+        })?;
+        Some(point(layout.bounds.left() + layout.gutter_width + px(1.), y + layout.line_height / 2.))
+    }
+
+    /// The editor's menu (right-click in the text): what JetBrains IDEs put there first. Each
+    /// item runs the action the editor or the workspace already has for its shortcut.
+    fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let anchor = self.context_menu?;
+        let entity = cx.entity();
+        let focus = self.focus_handle.clone();
+        let key = |id: &str| crate::keymap::shortcut(id, cx).unwrap_or_default();
+        let fixed = |keys: &str| crate::keymap::label(&crate::actions::m(keys));
+        let item = |id: &'static str, label: &'static str, key: String, action: Box<dyn gpui::Action>| {
+            let (entity, focus) = (entity.clone(), focus.clone());
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(color(c::HOVER)))
+                .child(div().flex_1().whitespace_nowrap().child(label))
+                .child(div().ml(px(24.)).text_color(color(c::TEXT_FAINT)).child(key))
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |e, cx| {
+                        e.context_menu = None;
+                        cx.notify();
+                    });
+                    window.focus(&focus);
+                    window.dispatch_action(action.boxed_clone(), cx);
+                })
+        };
+        let separator = || div().h(px(1.)).mx(px(4.)).my(px(4.)).bg(color(c::POPUP_BORDER));
+        let entity_out = entity.clone();
+        Some(
+            deferred(
+                anchored().position(anchor + point(px(2.), px(2.))).snap_to_window_with_margin(px(8.)).child(
+                    div()
+                        .id("editor-menu")
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down_out(move |_, _, cx| {
+                            entity_out.update(cx, |e, cx| {
+                                e.context_menu = None;
+                                cx.notify();
+                            })
+                        })
+                        .min_w(px(220.))
+                        .p(px(4.))
+                        .flex()
+                        .flex_col()
+                        .bg(color(c::POPUP))
+                        .border_1()
+                        .border_color(color(c::POPUP_BORDER))
+                        .rounded(px(8.))
+                        .shadow_lg()
+                        .font_family(theme::fonts().ui)
+                        .text_size(px(theme::UI_TEXT))
+                        .text_color(color(c::TEXT))
+                        .child(item("editor-menu-actions", "Show Context Actions", key("code_actions"), Box::new(ShowCodeActions)))
+                        .child(item("editor-menu-definition", "Go to Definition", key("go_to_definition"), Box::new(GoToDefinition)))
+                        .child(item("editor-menu-usages", "Find Usages", key("find_usages"), Box::new(FindUsages)))
+                        .child(item("editor-menu-rename", "Rename\u{2026}", key("rename"), Box::new(RenameSymbol)))
+                        .child(separator())
+                        .child(item("editor-menu-cut", "Cut", fixed("mod-x"), Box::new(Cut)))
+                        .child(item("editor-menu-copy", "Copy", fixed("mod-c"), Box::new(Copy)))
+                        .child(item("editor-menu-paste", "Paste", fixed("mod-v"), Box::new(Paste)))
+                        .child(item("editor-menu-select-all", "Select All", fixed("mod-a"), Box::new(SelectAll)))
+                        .child(separator())
+                        .child(item("editor-menu-comment", "Comment / Uncomment", key("toggle_comment"), Box::new(ToggleComment)))
+                        .child(item("editor-menu-reformat", "Reformat Code", key("reformat"), Box::new(ReformatCode)))
+                        .child(separator())
+                        .child(item("editor-menu-run", "Run Current File", key("run"), Box::new(crate::actions::RunActive)))
+                        .child(item("editor-menu-debug", "Debug Current File", key("debug"), Box::new(crate::actions::DebugActive))),
+                ),
+            )
+            .with_priority(2),
+        )
+    }
+
     fn render_test_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (item, anchor) = self.test_menu.clone()?;
         let tests = self.tests.clone()?;
@@ -1937,6 +2059,7 @@ impl Editor {
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_top = None;
         self.test_menu = None;
+        self.context_menu = None;
         window.focus(&self.focus_handle);
         self.completion = None;
         self.usages = None;
@@ -3653,6 +3776,7 @@ impl Render for Editor {
         let diff_popup = self.render_diff_popup(cx);
         let bp_editor = self.render_bp_editor(cx);
         let test_menu = self.render_test_menu(cx);
+        let context_menu = self.render_context_menu(cx);
         let find_bar = self.render_find_bar(cx);
         let blame_hover = self.render_blame_hover();
         let prompt = self.render_prompt(cx);
@@ -3751,6 +3875,7 @@ impl Render for Editor {
             .children(diff_popup)
             .children(bp_editor)
             .children(test_menu)
+            .children(context_menu)
             .children(find_bar)
             .children(blame_hover)
             .children(prompt)

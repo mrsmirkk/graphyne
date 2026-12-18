@@ -95,6 +95,9 @@ single portable `.exe`.
   TypeScript/TSX, Go, C, C++, C#, Java, Kotlin, PHP, Dart, Lua, Ruby, Scala, Swift, HTML, CSS,
   SQL, JSON, TOML, YAML, Bash — more through extensions.
 - **Code folding** from the syntax tree (gutter arrows, `Ctrl+-` / `Ctrl+=`), remembered per file.
+- **Right-click in the text** for the editor's menu: context actions, Go to Definition, Find
+  Usages, Rename, Cut / Copy / Paste / Select All, Comment, Reformat Code, Run and Debug the file —
+  each with its shortcut. The caret moves to the click unless it is inside the selection.
 - **Find and Replace in Files** (`Ctrl+Shift+F` / `Ctrl+Shift+R`): match case, whole words and
   regular expressions (`$1` in the replacement); the matches grouped by file, each with the
   replacement shown in place; untick files or single matches, then **Replace All**. Open files

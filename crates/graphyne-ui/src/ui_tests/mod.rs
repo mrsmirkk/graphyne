@@ -17,6 +17,7 @@ use crate::workspace::Workspace;
 
 mod database;
 mod editing;
+mod editor_menu;
 mod files;
 mod git;
 mod menu;
