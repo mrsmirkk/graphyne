@@ -244,6 +244,29 @@ function Shot([string]$name) {
     $bmp.Save("$Out\$name.png", [System.Drawing.Imaging.ImageFormat]::Png)
     $g.Dispose(); $bmp.Dispose()
 }
+Add-Type @"
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+public static class HangDump {
+    [DllImport("dbghelp.dll", SetLastError = true)]
+    static extern bool MiniDumpWriteDump(IntPtr process, uint pid, Microsoft.Win32.SafeHandles.SafeFileHandle file, uint type, IntPtr exception, IntPtr user, IntPtr callback);
+    // Every thread's stack (MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules): enough to see
+    // where a window that doesn't close is stuck.
+    public static bool Write(IntPtr process, uint pid, string path) {
+        using (var f = new FileStream(path, FileMode.Create)) {
+            return MiniDumpWriteDump(process, pid, f.SafeFileHandle, 0x1020, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+}
+"@
+# A Graphyne that doesn't quit: a dump of where its threads are, read by windows-crash-stacks.ps1.
+function Save-HangDump($p, [string]$what) {
+    try {
+        $path = "$Out\hang-$what-$Arch.dmp"
+        if ([HangDump]::Write($p.Handle, [uint32]$p.Id, $path)) { Write-Host "Hang dump: $path" } else { Write-Host "No hang dump: error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
+    } catch { Write-Host "No hang dump: $_" }
+}
 function Keys([string]$keys, [int]$wait = 1500) { $shell.SendKeys($keys); Start-Sleep -Milliseconds $wait }
 function Start-Graphyne([string]$log, [string[]]$arguments = @()) {
     $env:GRAPHYNE_STARTUP_TRACE = "1"
@@ -329,7 +352,7 @@ if (Alive $p "Project window") {
     $quit = [Diagnostics.Stopwatch]::StartNew()
     $null = $p.WaitForExit(20000)
     Report "Quit (Alt+F4)" $p.HasExited "exit code $(if ($p.HasExited) { $p.ExitCode } else { 'still running' }) after $([int]$quit.Elapsed.TotalSeconds) s"
-    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+    if (-not $p.HasExited) { Shot "07-quit-stuck"; Save-HangDump $p "quit"; Stop-Process -Id $p.Id -Force }
 }
 Start-Sleep -Seconds 1
 

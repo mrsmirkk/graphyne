@@ -47,7 +47,18 @@ impl Global for GlobalUpdater {}
 pub fn init(cx: &mut App) {
     let dev_build = update::app_dir().is_some_and(|d| update::is_dev_build(&d));
     if let Some(dir) = update::app_dir().filter(|_| !dev_build) {
-        cx.background_spawn(async move { update::clean_up(&dir) }).detach();
+        // Right after Restart now the old copy may still be exiting, its graphyne.exe in use:
+        // try again for a minute.
+        cx.spawn(async move |cx| {
+            for _ in 0..30 {
+                let dir = dir.clone();
+                if cx.background_spawn(async move { update::clean_up(&dir) }).await {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        })
+        .detach();
     }
     // The installer an update ran. It started this copy and may still be finishing (its file is
     // in use until it exits): try again for a minute.
