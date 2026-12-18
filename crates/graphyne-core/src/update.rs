@@ -543,31 +543,55 @@ pub fn install(from: &Path, to: &Path) -> Result<usize, String> {
 }
 
 /// Remove what the last update left: the replaced files that were running then (on macOS the
-/// old bundle).
-pub fn clean_up(app_dir: &Path) {
+/// old bundle). False while some are still there: the copy that started this one may not have
+/// exited yet, and Windows keeps a running program's file.
+pub fn clean_up(app_dir: &Path) -> bool {
     if let Some(bundle) = bundle_of(app_dir) {
-        let _ = std::fs::remove_dir_all(old_name(&bundle));
-        return;
+        let old = old_name(&bundle);
+        return !old.exists() || std::fs::remove_dir_all(old).is_ok();
     }
-    fn walk(dir: &Path, depth: usize) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+    fn walk(dir: &Path, depth: usize) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else { return true };
+        let mut all = true;
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
                 if depth < 4 {
-                    walk(&path, depth + 1);
+                    all &= walk(&path, depth + 1);
                 }
             } else if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(OLD_SUFFIX)) {
-                let _ = std::fs::remove_file(&path);
+                all &= std::fs::remove_file(&path).is_ok();
             }
         }
+        all
     }
-    walk(app_dir, 0);
+    walk(app_dir, 0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A replaced graphyne.exe still in use (the old copy exiting): not removed yet, and
+    /// clean_up says so; once it is free, it goes.
+    #[cfg(windows)]
+    #[test]
+    fn a_leftover_in_use_is_reported_and_goes_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let app = std::env::temp_dir().join(format!("graphyne-cleanup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&app);
+        std::fs::create_dir_all(&app).unwrap();
+        let old = app.join("graphyne.exe.old-update");
+        std::fs::write(&old, "old exe").unwrap();
+        // No sharing, as for a running program's file.
+        let in_use = std::fs::OpenOptions::new().read(true).share_mode(0).open(&old).unwrap();
+        assert!(!clean_up(&app));
+        assert!(old.exists());
+        drop(in_use);
+        assert!(clean_up(&app));
+        assert!(!old.exists());
+        std::fs::remove_dir_all(&app).unwrap();
+    }
 
     #[test]
     fn a_problem_report_carries_the_version_and_system() {
@@ -729,7 +753,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(app_dir.join("graphyne")).unwrap(), "new");
         let old = base.join("Applications").join("Graphyne.app.old-update");
         assert_eq!(std::fs::read_to_string(old.join("Contents").join("MacOS").join("graphyne")).unwrap(), "old");
-        clean_up(&app_dir);
+        assert!(clean_up(&app_dir));
         assert!(!old.exists());
         assert!(app_dir.join("graphyne").is_file());
 
@@ -763,7 +787,7 @@ mod tests {
         assert!(!app.join("README.md.old-update").exists());
         std::fs::write(app.join(format!("{exe}.old-update")), "old exe").unwrap();
         std::fs::write(app.join("plugins/zig/grammar.dll.old-update"), "old dll").unwrap();
-        clean_up(&app);
+        assert!(clean_up(&app));
         assert!(!app.join(format!("{exe}.old-update")).exists());
         assert!(!app.join("plugins/zig/grammar.dll.old-update").exists());
         assert_eq!(read("plugins/mine/init.lua"), "mine");

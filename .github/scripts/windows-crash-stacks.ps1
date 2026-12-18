@@ -22,9 +22,23 @@ if ($Enable) {
     exit 0
 }
 $files = @(Get-ChildItem $Dumps -Filter *.dmp -ErrorAction SilentlyContinue)
-if (-not $files) { Write-Host "No crash dumps."; exit 0 }
+# Dumps the release check wrote of a Graphyne that didn't quit (windows-release-smoke.ps1).
+$hangs = @(Get-ChildItem $Out -Filter hang-*.dmp -ErrorAction SilentlyContinue)
+if (-not $files -and -not $hangs) { Write-Host "No crash dumps."; exit 0 }
 $cdb = @("${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe", "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x86\cdb.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 New-Item -ItemType Directory -Force $Out | Out-Null
+foreach ($dump in $hangs) {
+    $text = Join-Path $Out ($dump.BaseName + ".txt")
+    if (-not $cdb) { "cdb (Windows SDK debugging tools) isn't installed: $($dump.Name) not read." | Out-File $text; continue }
+    $sym = if ($Symbols -and (Test-Path $Symbols)) { (Resolve-Path $Symbols).Path } else { "" }
+    $symPath = "$sym;srv*$env:RUNNER_TEMP\symcache*https://msdl.microsoft.com/download/symbols"
+    $image = if ($sym) { @("-i", $sym) } else { @() }
+    # Written by a 64-bit PowerShell: an x86 Graphyne's own stacks are behind the WOW64 switch.
+    $mach = if ($dump.BaseName -like "*-x86") { ".effmach x86;" } else { "" }
+    & $cdb -z $dump.FullName -y $symPath @image -c ".lines -e;$mach~*kn 30;q" 2>&1 | Out-File $text -Encoding utf8
+    Write-Host "== $($dump.Name) -> $text"
+    Get-Content $text | Select-String -Pattern "^\s*\.?\s*\d+\s+Id:|graphyne" | Select-Object -First 60 | ForEach-Object { Write-Host $_.Line }
+}
 $i = 0
 foreach ($dump in $files) {
     $i++
