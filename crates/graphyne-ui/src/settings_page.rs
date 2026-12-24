@@ -742,6 +742,18 @@ impl Render for SettingsPage {
                     .map(|(ix, (id, label))| chip(("settings-wrap", ix), label, s.soft_wrap == id).on_click(move |_, _, cx| app_settings::update(cx, |s| s.soft_wrap = id.into())).into_any_element())
                     .collect(),
             ))
+            .child(row(
+                false,
+                "Sticky lines",
+                "While you scroll, the first lines of the functions, classes and blocks you are in stay at the top. Click one to go to it.",
+                toggle("settings-sticky", s.sticky_lines, |s, v| s.sticky_lines = v),
+            ))
+            .child(row(
+                false,
+                "Sticky lines at most",
+                "How many of them stay at the top at once.",
+                stepper("settings-sticky-max", s.sticky_lines_max.to_string(), s.sticky_lines, |s, d| s.sticky_lines_max = (s.sticky_lines_max as f32 + d).max(1.) as u32),
+            ))
             .child(row(false, "Autosave", "Save files shortly after you stop typing. Ctrl+S always saves.", toggle("settings-autosave", s.autosave, |s, v| s.autosave = v)))
             .child(row(
                 false,
