@@ -122,6 +122,9 @@ single portable `.exe`.
 - **Soft wrap**: long lines go on in the rows below, indented like the line, with `↑` `↓`
   moving by those rows. On for Markdown and text files (Settings → Editor: off / text files /
   all files); `Alt+Z` or `Alt+Shift+Z` turns it on or off for one file, remembered with the tab.
+- **Sticky lines**: while you scroll, the first lines of the functions, classes and blocks the
+  top of the editor is in stay at the top, up to 5 (from the syntax tree, so in every language).
+  Click one to go to it. Settings → Editor turns them off or changes how many.
 - **Markdown preview** (`Ctrl+Shift+V`, or the eye button of a `.md` tab): the file as a page in
   the other half — headings, lists and task lists, tables, quotes and GitHub alerts, code with
   syntax colours, pictures of the project. It changes as you type and scrolls along with the

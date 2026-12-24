@@ -7,6 +7,7 @@ use std::ops::RangeInclusive;
 use std::path::Path;
 
 pub const FONT_SIZES: RangeInclusive<f32> = 9.0..=32.0;
+pub const STICKY_LINES: RangeInclusive<u32> = 1..=10;
 pub const AUTOSAVE_DELAYS_MS: RangeInclusive<u64> = 100..=10_000;
 pub const DEFAULT_CODE_FONT: &str = "JetBrains Mono";
 pub const DEFAULT_UI_FONT: &str = "Inter";
@@ -36,6 +37,13 @@ pub struct Settings {
     /// Long lines go on in the rows below: "off", "text" (Markdown and text files) or "all".
     #[serde(rename = "editor.soft_wrap")]
     pub soft_wrap: String,
+    /// While scrolling, the first lines of the functions, classes and blocks the top line is in
+    /// stay at the top of the editor.
+    #[serde(rename = "editor.sticky_lines")]
+    pub sticky_lines: bool,
+    /// At most this many of them.
+    #[serde(rename = "editor.sticky_lines_max")]
+    pub sticky_lines_max: u32,
     #[serde(rename = "editor.autosave")]
     pub autosave: bool,
     #[serde(rename = "editor.autosave_delay_ms")]
@@ -81,6 +89,8 @@ impl Default for Settings {
             usage_hints: true,
             inlay_hints: true,
             soft_wrap: "text".into(),
+            sticky_lines: true,
+            sticky_lines_max: 5,
             autosave: true,
             autosave_delay_ms: 500,
             terminal_font: DEFAULT_CODE_FONT.into(),
@@ -103,6 +113,7 @@ impl Settings {
         let size = |v: f32, default: f32| if v.is_finite() { (v * 2.).round() / 2. } else { default }.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
         self.editor_font_size = size(self.editor_font_size, 13.5);
         self.terminal_font_size = size(self.terminal_font_size, 13.0);
+        self.sticky_lines_max = self.sticky_lines_max.clamp(*STICKY_LINES.start(), *STICKY_LINES.end());
         self.autosave_delay_ms = self.autosave_delay_ms.clamp(*AUTOSAVE_DELAYS_MS.start(), *AUTOSAVE_DELAYS_MS.end());
         let font = |f: String, default: &str| if f.trim().is_empty() { default.to_string() } else { f.trim().to_string() };
         self.editor_font = font(self.editor_font, DEFAULT_CODE_FONT);
