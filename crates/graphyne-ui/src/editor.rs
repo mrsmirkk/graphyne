@@ -145,6 +145,8 @@ struct LayoutCache {
     char_width: Pixels,
     rows: Vec<RowLayout>,
     viewport_rows: usize,
+    /// The sticky lines at the top: (buffer row, y), outermost first.
+    sticky: Vec<(usize, Pixels)>,
 }
 
 #[derive(Clone)]
@@ -250,6 +252,8 @@ pub struct Editor {
     test_menu: Option<(TestItem, Point<Pixels>)>,
     /// Right-click in the text: the editor's menu, where it opened.
     context_menu: Option<Point<Pixels>>,
+    /// The sticky line under the mouse (its buffer row).
+    sticky_hover: Option<usize>,
     _tests_sub: Option<gpui::Subscription>,
 }
 
@@ -332,6 +336,7 @@ impl Editor {
             test_runner: None,
             test_menu: None,
             context_menu: None,
+            sticky_hover: None,
             _tests_sub: None,
         };
         editor.lsp_init(cx);
@@ -1528,6 +1533,11 @@ impl Editor {
 
     /// Right click on the line-number area: edit that line's breakpoint.
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Not the line under a sticky one.
+        if self.sticky_at(event.position).is_some() {
+            cx.stop_propagation();
+            return;
+        }
         let Some(layout) = self.layout.as_ref() else { return };
         // On ▶: Run / Debug that test.
         let tests_x = layout.bounds.left() + layout.blame_width;
@@ -1648,6 +1658,30 @@ impl Editor {
     }
 
     /// Right click on ▶: Run / Debug the test.
+    /// The rows of the sticky lines on screen, outermost first (UI tests).
+    #[cfg(test)]
+    pub(crate) fn sticky_rows(&self) -> Vec<usize> {
+        self.layout.as_ref().map(|l| l.sticky.iter().map(|(row, _)| *row).collect()).unwrap_or_default()
+    }
+
+    /// A point in the text of sticky line `ix` (UI tests: where to click).
+    #[cfg(test)]
+    pub(crate) fn sticky_point(&self, ix: usize) -> Option<Point<Pixels>> {
+        let l = self.layout.as_ref()?;
+        let (_, y) = l.sticky.get(ix)?;
+        Some(point(l.bounds.left() + l.gutter_width + px(20.), *y + l.line_height / 2.))
+    }
+
+    /// The topmost line on screen (UI tests; "N usages" lines aren't counted).
+    #[cfg(test)]
+    pub(crate) fn top_row(&self) -> Option<usize> {
+        let l = self.layout.as_ref()?;
+        l.rows.iter().filter(|r| r.y + l.line_height > l.bounds.top()).find_map(|r| match &r.kind {
+            RowKind::Line { row, .. } => Some(*row),
+            RowKind::Lens { .. } => None,
+        })
+    }
+
     /// Whether the editor's menu is open (UI tests).
     #[cfg(test)]
     pub(crate) fn context_menu_open(&self) -> bool {
@@ -2066,6 +2100,11 @@ impl Editor {
         self.prompt = None;
         self.lsp.hover = None;
         self.lsp.actions = None;
+        if let Some(ix) = self.sticky_at(event.position) {
+            self.diff_popup = None;
+            self.go_to_sticky(ix, cx);
+            return;
+        }
         if let Some(ix) = self.gutter_hunk_at(event.position) {
             self.diff_popup = if self.diff_popup == Some(ix) { None } else { Some(ix) };
             cx.notify();
@@ -2161,6 +2200,23 @@ impl Editor {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let sticky = if self.drag.is_none() { self.sticky_at(event.position) } else { None };
+        let sticky_row = sticky.and_then(|ix| self.layout.as_ref().map(|l| l.sticky[ix].0));
+        if sticky_row != self.sticky_hover {
+            self.sticky_hover = sticky_row;
+            cx.notify();
+        }
+        if sticky.is_some() {
+            // Over a sticky line: no hover popup or blame for the line under it.
+            if self.lsp.hover.take().is_some() {
+                cx.notify();
+            }
+            if let Some(b) = self.blame.as_mut().filter(|b| b.hover.is_some()) {
+                b.hover = None;
+                cx.notify();
+            }
+            return;
+        }
         if let Some(layout) = self.layout.as_ref() {
             let in_gutter = event.position.x >= layout.bounds.left() && event.position.x < layout.bounds.left() + layout.gutter_width;
             if in_gutter != self.mouse_in_gutter {
@@ -2217,6 +2273,33 @@ impl Editor {
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.drag = None;
+    }
+
+    /// The sticky line at `position` (its index in the layout's list): the outermost one, which
+    /// is painted over the others.
+    fn sticky_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let layout = self.layout.as_ref()?;
+        if !layout.bounds.contains(&position) {
+            return None;
+        }
+        layout.sticky.iter().position(|(_, y)| position.y >= *y && position.y < *y + layout.line_height)
+    }
+
+    /// A click on a sticky line: the caret to its first word, the line scrolled up to just
+    /// below the sticky lines that stay (the scopes around it).
+    fn go_to_sticky(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some((row, lh)) = self.layout.as_ref().map(|l| (l.sticky[ix].0, l.line_height)) else { return };
+        let indent = self.buffer.indentation(row).chars().count();
+        self.carets.clear();
+        self.sel = Selection::caret(self.buffer.line_to_char(row) + indent);
+        self.goal_col = None;
+        self.drag = None;
+        self.sticky_hover = None;
+        // Its "N usages" line too, if it has one.
+        let lens = self.lenses.binary_search_by_key(&row, |(r, _)| *r).is_ok() as usize;
+        self.scroll_y = (lh * self.display_row(row).saturating_sub(ix + lens) as f32).max(px(0.));
+        self.clamp_scroll();
+        cx.notify();
     }
 
     fn on_scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -2858,6 +2941,25 @@ struct PaintState {
     test_width: Pixels,
     /// The tests on the visible lines: (line, last outcome).
     test_marks: Vec<(usize, Option<Outcome>)>,
+    /// The sticky lines, outermost first (painted last, over the rows).
+    sticky: Vec<StickyRow>,
+    sticky_hover: Option<usize>,
+}
+
+/// A line kept at the top of the editor while the scope it starts is scrolled through.
+struct StickyRow {
+    row: usize,
+    y: Pixels,
+    line: ShapedLine,
+}
+
+/// Whether a scope starting with `line` gets a sticky line: not comments, nor a line that only
+/// opens a bracket (`{` on its own line, whose scope's real first line is the one above).
+fn sticky_header(line: &str) -> bool {
+    let t = line.trim();
+    !t.is_empty()
+        && !t.chars().all(|c| matches!(c, '{' | '(' | '[' | ')' | ']' | '}' | ',' | ';'))
+        && !["//", "/*", "*", "<!--", "\"\"\"", "'''", "--[[", "=begin"].iter().any(|p| t.starts_with(p))
 }
 
 fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
@@ -2873,7 +2975,10 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
             let char_width = text_system.advance(font_id, font_size, 'm').map(|s| s.width).unwrap_or(px(8.));
 
             let focused = prepaint_editor.read(cx).focus_handle.is_focused(window);
-            let wrap_setting = crate::app_settings::get(cx).soft_wrap;
+            let (wrap_setting, sticky_on, sticky_max) = {
+                let s = crate::app_settings::get(cx);
+                (s.soft_wrap, s.sticky_lines, s.sticky_lines_max as usize)
+            };
             // Autoscroll before computing the viewport.
             prepaint_editor.update(cx, |e, cx| {
                 let digits = (e.buffer.len_lines().max(1) as f32).log10().floor() as usize + 1;
@@ -3190,6 +3295,59 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 });
             }
 
+            // Sticky lines: the first lines of the scopes (fold regions) the top rows are in. Slot
+            // `i` holds the outermost scope not shown yet that the row under that slot is in; a
+            // scope whose last row is coming up is pushed up by it.
+            let mut sticky: Vec<StickyRow> = Vec::new();
+            let max_sticky = if sticky_on { sticky_max.min((bounds.size.height / line_height / 3.).floor() as usize) } else { 0 };
+            if max_sticky > 0 && e.scroll_y > px(0.) && !e.fold_ranges.is_empty() {
+                // The buffer row on screen at `y` (a lens row stands for the line below it).
+                let row_at = |y: Pixels| {
+                    let ix = rows.iter().rposition(|r| r.y <= y)?;
+                    rows[ix..].iter().find_map(|r| r.row)
+                };
+                let row_bottom = |row: usize| rows.iter().rev().find(|r| r.row == Some(row)).map(|r| r.y + line_height);
+                let mut outer: Option<(usize, usize)> = None;
+                for i in 0..max_sticky {
+                    let slot = bounds.top() + line_height * i as f32;
+                    let Some(probe) = row_at(slot + px(1.)) else { break };
+                    let from = outer.map_or(0, |(start, _)| e.fold_ranges.partition_point(|(s, _)| *s <= start));
+                    let to = e.fold_ranges.partition_point(|(s, _)| *s < probe).max(from);
+                    let next = e.fold_ranges[from..to].iter().copied().find(|&(start, end)| {
+                        end >= probe && outer.is_none_or(|(_, outer_end)| end <= outer_end) && sticky_header(&e.buffer.line_prefix(start, 200))
+                    });
+                    let Some((start, end)) = next else { break };
+                    let y = row_bottom(end).map_or(slot, |bottom| slot.min(bottom - line_height));
+                    // The line as it is highlighted (no hints or squiggles).
+                    let text = e.buffer.line_prefix(start, MAX_RENDER_COLS);
+                    let (display, col_to_byte, _) = display_line(&text, &[]);
+                    let line_byte = rope.line_to_byte(start);
+                    let spans = highlight(line_byte..line_byte + text.len());
+                    let mut runs: Vec<TextRun> = Vec::new();
+                    let (mut byte, mut ix) = (line_byte, 0);
+                    for (col, ch) in text.chars().take(MAX_RENDER_COLS).enumerate() {
+                        while ix < spans.len() && spans[ix].range.end <= byte {
+                            ix += 1;
+                        }
+                        let kind = spans.get(ix).filter(|s| s.range.start <= byte).map(|s| s.kind).unwrap_or(HighlightKind::Plain);
+                        let len = col_to_byte[col + 1] - col_to_byte[col];
+                        byte += ch.len_utf8();
+                        if let Some(last) = runs.last_mut().filter(|r| r.color == theme::syntax(kind) && (r.font.style == FontStyle::Italic) == theme::is_italic(kind)) {
+                            last.len += len;
+                            continue;
+                        }
+                        let mut font = code_font.clone();
+                        if theme::is_italic(kind) {
+                            font.style = FontStyle::Italic;
+                        }
+                        runs.push(TextRun { len, font, color: theme::syntax(kind), background_color: None, underline: None, strikethrough: None });
+                    }
+                    let line = text_system.shape_line(SharedString::from(display), font_size, &runs, None);
+                    sticky.push(StickyRow { row: start, y, line });
+                    outer = Some((start, end));
+                }
+            }
+
             let sel = e.sel.range();
             let find = {
                 let start = e.buffer.line_to_char(first_row.min(e.buffer.len_lines().saturating_sub(1)));
@@ -3259,6 +3417,8 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 number_runs_font: code_font,
                 breakpoints,
                 exec_line,
+                sticky,
+                sticky_hover: e.sticky_hover,
             }
         },
         move |bounds, state, window, cx| {
@@ -3479,6 +3639,28 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                 }
             }
 
+            // Sticky lines, over everything but the scrollbar: innermost first, so an outer one
+            // covers an inner one pushed up under it.
+            if let Some(lowest) = state.sticky.iter().map(|s| s.y + lh).reduce(|a, b| a.max(b)) {
+                window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                    for s in state.sticky.iter().rev() {
+                        let full = Bounds::new(point(bounds.left(), s.y), size(bounds.size.width, lh));
+                        window.paint_quad(fill(full, color(c::ISLAND)));
+                        if state.sticky_hover == Some(s.row) {
+                            window.paint_quad(fill(full, color(c::HOVER)));
+                        }
+                        let label: SharedString = (s.row + 1).to_string().into();
+                        let run = TextRun { len: label.len(), font: state.number_runs_font.clone(), color: color(c::TEXT_FAINT), background_color: None, underline: None, strikethrough: None };
+                        let shaped = window.text_system().shape_line(label, num_size, &[run], None);
+                        let _ = shaped.paint(point(bounds.left() + state.gutter_width - px(20. + FOLD_W) - shaped.width, s.y + px(1.)), lh, window, cx);
+                        window.with_content_mask(Some(gpui::ContentMask { bounds: text_area }), |window| {
+                            let _ = s.line.paint(point(state.text_x, s.y), lh, window, cx);
+                        });
+                    }
+                    window.paint_quad(fill(Bounds::new(point(bounds.left(), lowest), size(bounds.size.width, px(1.))), color(c::BORDER)));
+                });
+            }
+
             if let Some(thumb) = state.scrollbar {
                 window.paint_quad(fill(thumb, color_a(c::TEXT, 0.14)).corner_radii(px(3.)));
             }
@@ -3496,6 +3678,7 @@ fn editor_element(editor: Entity<Editor>) -> impl IntoElement {
                     char_width: state.char_width,
                     rows,
                     viewport_rows,
+                    sticky: state.sticky.iter().map(|s| (s.row, s.y)).collect(),
                 });
             });
             frame_trace::record(state.frame_start.elapsed());
