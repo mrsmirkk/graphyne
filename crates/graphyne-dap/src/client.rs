@@ -93,6 +93,17 @@ struct Shared {
     /// Reverse requests waiting for the UI's answer: our id → (connection, its `seq`).
     reverse: Mutex<HashMap<i64, (Conn, i64)>>,
     next_reverse: AtomicI64,
+    /// `configurationDone` has been sent.
+    configured: AtomicBool,
+}
+
+impl Shared {
+    /// Ruby's debug gem holds the program at its first line until `configurationDone`, then lets
+    /// it go without a `continued`. It reports that stop only when Graphyne connected before the
+    /// program got there. A `debugger` in the program has the same text, but comes later.
+    fn is_start_hold(&self, ev: &DapEvent) -> bool {
+        self.name == "rdbg" && !self.configured.load(Ordering::SeqCst) && matches!(ev, DapEvent::Stopped { text: Some(t), .. } if t == "temporary bp")
+    }
 }
 
 pub struct DapClient {
@@ -242,6 +253,9 @@ fn open_conn(shared: &Arc<Shared>, reader: Box<dyn Read + Send>, mut writer: Box
                 }
                 Some("event") => {
                     if let Some(ev) = parse_event(&msg) {
+                        if shared.is_start_hold(&ev) {
+                            continue;
+                        }
                         if depth > 1 && matches!(ev, DapEvent::Terminated | DapEvent::Exited { .. }) {
                             // A process the program started ended (Vitest's worker): the
                             // program goes on, and requests go back to its session.
@@ -406,6 +420,7 @@ impl DapClient {
             init_args: Mutex::new(Value::Null),
             reverse: Mutex::new(HashMap::new()),
             next_reverse: AtomicI64::new(1),
+            configured: AtomicBool::new(false),
         });
         let alive = Arc::new(AtomicBool::new(true));
         let base = open_conn(&shared, reader, writer, 0, Some(alive.clone()))?;
@@ -436,6 +451,9 @@ impl DapClient {
 
     /// Send a request; resolves to the response `body` on any executor.
     pub fn request(&self, command: &str, arguments: Value) -> impl Future<Output = Result<Value>> + Send + 'static {
+        if command == "configurationDone" {
+            self.shared.configured.store(true, Ordering::SeqCst);
+        }
         let reply = self.target().send(command, arguments);
         let command = command.to_string();
         async move {
@@ -567,5 +585,26 @@ mod child_tests {
         // The program ends: so does the session.
         program.send(json!({ "seq": 2, "type": "event", "event": "terminated" }));
         assert!(matches!(events.recv_timeout(Duration::from_secs(5)), Ok(DapEvent::Terminated)));
+    }
+
+    #[test]
+    fn rubys_own_stop_at_the_start_is_not_a_pause() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let client = DapClient::start("rdbg", Box::new(stream.try_clone().unwrap()), Box::new(stream), Some(port), None).unwrap();
+        let events = client.events();
+        let mut ruby = Side::accept(&listener);
+        let stop = json!({ "seq": 1, "type": "event", "event": "stopped", "body": { "reason": "breakpoint", "description": "temporary bp", "text": "temporary bp", "threadId": 1 } });
+        // Before `configurationDone`: the gem holds the program at its first line and lets it
+        // go itself, without a `continued`.
+        ruby.send(stop.clone());
+        ruby.send(json!({ "seq": 2, "type": "event", "event": "output", "body": { "output": "ready" } }));
+        assert!(matches!(events.recv_timeout(Duration::from_secs(5)), Ok(DapEvent::Output { .. })), "the stop at the start was reported");
+        // After it: a `debugger` in the program, which the gem calls the same.
+        let _ = client.request("configurationDone", json!({}));
+        assert_eq!(ruby.read()["command"], "configurationDone");
+        ruby.send(stop);
+        assert!(matches!(events.recv_timeout(Duration::from_secs(5)), Ok(DapEvent::Stopped { .. })));
     }
 }
